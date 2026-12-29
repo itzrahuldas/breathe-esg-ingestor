@@ -11,13 +11,9 @@ from ingestor.views import (
     AuditLogView,
     ApproveRowView,
     BulkApproveView,
-    DeleteAllDataView,
-    FixDuplicateClientsView,
     RejectRowView,
     RowListView,
     SetupView,
-    RunMigrationsView,
-    SeedStatusView,
     SummaryView,
     UploadView,
 )
@@ -77,18 +73,6 @@ urlpatterns = [
 
     # One-time demo bootstrap — creates Client pk=1 and PlantCodes
     path("api/setup/", SetupView.as_view(), name="api-setup"),
-
-    # Run pending migrations (when shell is unavailable)
-    path("api/run-migrations/", RunMigrationsView.as_view(), name="api-run-migrations"),
-
-    # Check and reseed data if missing
-    path("api/seed-status/", SeedStatusView.as_view(), name="api-seed-status"),
-
-    # Danger zone — wipe all client data and reseed demo dataset
-    path("api/delete-all/", DeleteAllDataView.as_view(), name="api-delete-all"),
-
-    # Fix duplicate clients issue (if any)
-    path("api/fix-clients/", FixDuplicateClientsView.as_view(), name="api-fix-clients"),
 
     # Upload
     path("api/upload/", UploadView.as_view(), name="api-upload"),

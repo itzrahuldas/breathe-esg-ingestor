@@ -61,7 +61,8 @@ breathe-esg-ingestor/
 │   │   ├── test_sap_parser.py     (56 tests)
 │   │   ├── test_utility_parser.py (54 tests)
 │   │   ├── test_travel_parser.py  (57 tests)
-│   │   └── test_api_views.py      (63 tests)
+│   │   ├── test_api_views.py      (64 tests)
+│   │   └── test_removed_endpoints.py (16 tests)
 │   ├── requirements.txt
 │   ├── Procfile
 │   └── manage.py
@@ -128,7 +129,7 @@ VITE_API_BASE_URL=http://localhost:8000
 VITE_CLIENT_ID=1
 ```
 
-### Run tests (230 tests)
+### Run tests (247 tests)
 
 ```bash
 cd backend

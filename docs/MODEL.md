@@ -380,7 +380,7 @@ def delete(self, *args, **kwargs):
 If you can edit or delete audit entries, the trail is worthless in a dispute. Both `save()` and `delete()` raise unconditionally on existing records — there is no escape hatch.
 
 - **`save()`**: If `self.pk` is truthy (i.e. the record already exists in the database), I raise `ValueError` — no AuditLog row can ever be updated.
-- **`delete()`**: Unconditionally raises `ValueError` — no AuditLog row can ever be deleted via the ORM. (I bypassed this in `DeleteAllDataView` by using raw SQL: `DELETE FROM ingestor_auditlog WHERE client_id = %s`.)
+- **`delete()`**: Unconditionally raises `ValueError` — no AuditLog row can ever be deleted via the ORM.
 
 **Why `activity_row` uses `on_delete=PROTECT`.** I used `on_delete=PROTECT` so that if an `ActivityRow` is referenced by any `AuditLog` entry, Django will refuse to delete it (raises `ProtectedError`). I did this to prevent orphaned audit records. The `activity_row` FK is **not** nullable — every audit log entry must reference an existing ActivityRow.
 
@@ -409,7 +409,6 @@ One database, multiple clients. Every table has a client FK and every queryset f
 | `GET /api/audit-log/` | Query param `?client_id=` (required) | Returns `400 {"error": "client_id query parameter is required."}` if missing |
 | `PATCH /api/rows/{id}/approve/` | Resolved from the ActivityRow itself (`row.client`) | N/A — operates on a specific row |
 | `PATCH /api/rows/{id}/reject/` | Resolved from the ActivityRow itself (`row.client`) | N/A — operates on a specific row |
-| `DELETE /api/delete-all/` | Query param `?client_id=` (defaults to `1`) | Returns `404` if client not found |
 
 **~~Multi-tenancy leak in RowListView~~ — FIXED.** Before the fix, omitting `?client_id=` returned all rows across all tenants. Now every list endpoint returns HTTP 400 if `client_id` is missing. The approve/reject endpoints resolve the client from the row's own FK — so they never needed the param, meaning isolation is maintained.
 
