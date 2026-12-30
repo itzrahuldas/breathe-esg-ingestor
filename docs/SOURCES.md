@@ -55,7 +55,8 @@ If the code is not found in the reference table for that client, `is_flagged=Tru
 *Emission factor assignment (`_factor_key()`):*
 - Unit `litres` + description contains "petrol" → `petrol_litres`
 - Unit `litres` + description contains "diesel" → `diesel_litres`
-- Unit `litres` + `FUL-` prefix or other fuel keyword → `diesel_litres` (conservative default)
+- Unit `litres` + description contains "lpg" → `lpg_litres`
+- Unit `litres` + `FUL-` prefix or other fuel keyword → `diesel_litres` (conservative default), and the row is flagged
 - Unit `kg` + description contains "lpg" → `lpg_kg`
 - All other combinations → `None` (no fabricated number)
 
@@ -70,7 +71,7 @@ If the code is not found in the reference table for that client, `is_flagged=Tru
 | Row | Plant | Material | Qty | Unit | Notes |
 |-----|-------|----------|-----|------|-------|
 | 1 | IN01 | FUL-001 | 500 L | litres | Clean diesel row → Scope 1 |
-| 2 | DE07 | FUL-002 | 132.5 GAL | → 501.3 litres | GAL conversion test; blank BUDAT → falls back to BLDAT |
+| 2 | DE07 | FUL-002 | 132.5 GAL | → 501.5 litres | GAL conversion test; blank BUDAT → falls back to BLDAT |
 | 3 | IN02 | FUL-003 | 2000 KG | kg | LPG row → Scope 1; ISO date format test |
 | 4 | IN01 | FUL-004 | 180 L | litres | Second clean diesel row |
 | 5 | **XX99** | FUL-005 | 200 L | litres | **Flagged** — unknown plant code |
@@ -301,6 +302,7 @@ python scripts/check_factors.py
 | `diesel_litres` | 2.51206 | litre | Fuels, Diesel (average biofuel blend), litres | 2.68 |
 | `petrol_litres` | 2.09747 | litre | Fuels, Petrol (average biofuel blend), litres | 2.31 |
 | `lpg_kg` | 2.93936 | kg | Fuels, LPG, tonnes (divided by 1,000) | 1.51 |
+| `lpg_litres` | 1.55713 | litre | Fuels, LPG, litres | counted as diesel |
 | `india_grid_kwh` | 0.716 | kWh | Table S-2, average for FY 2022-23 (CO2 only) | 0.716 |
 | `flight_uk_long_haul_economy_km` | 0.20011 | passenger.km | Business travel- air, Long-haul, to/from UK, Economy class, with RF | 0.133 |
 | `flight_uk_long_haul_premium_km` | 0.32016 | passenger.km | Business travel- air, Long-haul, to/from UK, Premium economy class, with RF | 0.295 |

@@ -24,6 +24,7 @@ Hard constraints honoured here:
 import csv
 import io
 import logging
+import re
 from datetime import date
 from decimal import Decimal, InvalidOperation
 from typing import IO
@@ -147,7 +148,7 @@ def normalize_sap_unit(meins: str, menge: float) -> tuple[float, str]:
     -------
     tuple[float, str]
         ``(normalised_quantity, canonical_unit)``
-        e.g. ``(501.3225, 'litres')`` for 132.5 GAL.
+        e.g. ``(501.5125, 'litres')`` for 132.5 GAL.
 
     Raises
     ------
@@ -213,7 +214,7 @@ def assign_scope_from_sap(
     desc = (description or "").strip().lower()
 
     # Rule 1 — Scope 1: direct fuel combustion
-    if mat.upper().startswith("FUL-") or any(kw in desc for kw in _FUEL_KEYWORDS):
+    if mat.upper().startswith("FUL-") or _words(desc) & _FUEL_KEYWORDS:
         return 1, "stationary_combustion"
 
     # Rule 2 — Scope 2: purchased electricity
@@ -352,15 +353,21 @@ def parse_sap_file(file_obj: IO[str], client_id: int, user_id: int) -> list[int]
                 "Row may represent a reversal or return."
             )
 
+        # ------------------------------------------------------------------ g  Emission factor
+        factor_key = _factor_key(mat_num, description, norm_unit)
+        factor = factors.get(factor_key)
+        fuel_flag = ""
+        if factor_key == "diesel_litres" and "diesel" not in _words(description):
+            fuel_flag = "Fuel type not recognised, calculated as diesel."
+
         # Aggregate flags
         all_flags = " | ".join(
-            f for f in [date_flag.strip(), unit_flag, plant_flag, neg_flag] if f
+            f for f in [date_flag.strip(), unit_flag, plant_flag, neg_flag, fuel_flag] if f
         )
         is_flagged = bool(all_flags)
         row_status = ActivityRow.STATUS_FLAGGED if is_flagged else ActivityRow.STATUS_PENDING
 
         # ------------------------------------------------------------------ g  Emission estimate
-        factor = factors.get(_factor_key(mat_num, description, norm_unit))
         co2e_kg: float | None = None
         if factor is not None and norm_qty > 0:
             co2e_kg = round(norm_qty * float(factor.value), 4)
@@ -431,6 +438,11 @@ def parse_sap_file(file_obj: IO[str], client_id: int, user_id: int) -> list[int]
 # ---------------------------------------------------------------------------
 
 
+def _words(description: str) -> set[str]:
+    """The words of a description, so that "gas" is not found in "gasket"."""
+    return set(re.findall(r"[^\W\d_]+", description.lower()))
+
+
 def _factor_key(material_number: str, description: str, unit: str) -> str | None:
     """
     Choose the emission factor (a key of ingestor.factors.FACTORS) by material and unit.
@@ -438,18 +450,18 @@ def _factor_key(material_number: str, description: str, unit: str) -> str | None
     Returns ``None`` when no factor can be confidently matched
     (avoids fabricating numbers for unknown material/unit combos).
     """
-    desc_lower = description.lower()
+    words = _words(description)
     unit_lower = unit.lower()
 
     if unit_lower == "litres":
-        # Petrol keyword takes priority over material-number prefix
-        if "petrol" in desc_lower:
-            return "petrol_litres"
-        # FUL- prefix or another fuel keyword → diesel as conservative default
-        if material_number.upper().startswith("FUL-") or any(kw in desc_lower for kw in _FUEL_KEYWORDS):
+        for fuel in ("petrol", "lpg", "diesel"):
+            if fuel in words:
+                return f"{fuel}_litres"
+        # Some other fuel: diesel as a conservative default. The caller flags the row.
+        if material_number.upper().startswith("FUL-") or words & _FUEL_KEYWORDS:
             return "diesel_litres"
 
-    if unit_lower == "kg" and "lpg" in desc_lower:
+    if unit_lower == "kg" and "lpg" in words:
         return "lpg_kg"
 
     return None

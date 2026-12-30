@@ -77,7 +77,7 @@ forcing a structure we don't control.
 
 Transparency for the analyst. The original CSV values (e.g. `132.5 GAL`)
 are preserved verbatim in `RawUpload.raw_payload` as a JSON dict.
-`ActivityRow` stores only the normalised values (e.g. `501.3125 litres`).
+`ActivityRow` stores only the normalised values (e.g. `501.5125 litres`).
 An auditor traces back via the `raw_upload` FK to verify the conversion.
 This avoids duplicating fields on `ActivityRow` while preserving full
 traceability. The `original_snapshot` JSON field captures the normalised

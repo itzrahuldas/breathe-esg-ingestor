@@ -163,8 +163,8 @@ def split_billing_period(
     Within a month-boundary split, the last day of each month segment is the
     last calendar day of that month (or ``bill_to`` for the final segment).
 
-    The first day of the period is not counted in the first month, and the last month gets the
-    remaining days. For ``2024-01-18`` to ``2024-02-21`` (35 days) January gets 13/35 and
+    The first day of each segment is not counted, and the last month gets the remaining days, so
+    every month except the last gets one day too few. For ``2024-01-18`` to ``2024-02-21`` (35 days) January gets 13/35 and
     February 22/35.
 
     Parameters

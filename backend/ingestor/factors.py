@@ -2,6 +2,9 @@
 
 This is the only place where factor values are written down. Every UK factor carries the ID of its
 row in the official flat file, and scripts/check_factors.py compares the values with that file.
+
+The first upload copies the values into the EmissionFactor table, and rows keep pointing to them. To
+correct a value later, change it here and add a migration that removes the stored one, like 0006.
 """
 
 from datetime import date
@@ -53,6 +56,7 @@ FACTORS: dict[str, Factor] = {
         Decimal("2.09747"), "litre", "Fuels, Petrol (average biofuel blend), litres", "1_101_1017_8_1"
     ),
     "lpg_kg": Factor(Decimal("2.93936"), "kg", "Fuels, LPG, tonnes (divided by 1,000)", "1_100_1003_15_1"),
+    "lpg_litres": Factor(Decimal("1.55713"), "litre", "Fuels, LPG, litres", "1_100_1003_8_1"),
     "india_grid_kwh": Factor(Decimal("0.716"), "kWh", "Table S-2, average for FY 2022-23 (CO2 only)", "", INDIAN_GRID),
     "flight_uk_long_haul_economy_km": _flight("0.20011", "Economy", _UK_LONG_HAUL, "21_316_3170_11_1"),
     "flight_uk_long_haul_premium_km": _flight("0.32016", "Premium economy", _UK_LONG_HAUL, "21_316_3172_11_1"),
@@ -87,15 +91,18 @@ def load_factors() -> dict[str, EmissionFactor]:
     }
     for key in FACTORS.keys() - stored.keys():
         factor = FACTORS[key]
-        stored[key] = EmissionFactor.objects.create(
+        stored[key], _ = EmissionFactor.objects.get_or_create(
+            client=None,
             factor_key=key,
-            value=factor.value,
-            unit_numerator="kgCO2e",
-            unit_denominator=factor.unit,
-            source=factor.source.name,
-            source_url=factor.source.url,
-            source_row=factor.row,
-            year=factor.source.year,
             effective_from=EFFECTIVE_FROM,
+            defaults={
+                "value": factor.value,
+                "unit_numerator": "kgCO2e",
+                "unit_denominator": factor.unit,
+                "source": factor.source.name,
+                "source_url": factor.source.url,
+                "source_row": factor.row,
+                "year": factor.source.year,
+            },
         )
     return stored

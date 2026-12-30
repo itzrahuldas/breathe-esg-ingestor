@@ -1,0 +1,21 @@
+id,name,unit,kg_co2e
+1_101_1011_8_1,"Fuels, Diesel (average biofuel blend)",litres,2.5120638845637586
+1_101_1017_8_1,"Fuels, Petrol (average biofuel blend)",litres,2.097473127516779
+1_100_1003_15_1,"Fuels, LPG",tonnes,2939.3609489932887
+21_316_3170_11_1,"Business travel- air, Long-haul, to/from UK, Economy class",passenger.km,0.20010828053691276
+21_316_3172_11_1,"Business travel- air, Long-haul, to/from UK, Premium economy class",passenger.km,0.3201551932885906
+21_316_3174_11_1,"Business travel- air, Long-haul, to/from UK, Business class",passenger.km,0.5802869302013423
+21_316_3176_11_1,"Business travel- air, Long-haul, to/from UK, First class",passenger.km,0.8004030295302013
+21_316_3180_11_1,"Business travel- air, International, to/from non-UK, Economy class",passenger.km,0.13464333030872483
+21_316_3182_11_1,"Business travel- air, International, to/from non-UK, Premium economy class",passenger.km,0.21541942147651008
+21_316_3184_11_1,"Business travel- air, International, to/from non-UK, Business class",passenger.km,0.3904432053691275
+21_316_3186_11_1,"Business travel- air, International, to/from non-UK, First class",passenger.km,0.5385424
+29_600_4020_13_1,"Hotel stay, India",Room per night,58.9
+29_600_4001_13_1,"Hotel stay, UK (London)",Room per night,11.5
+29_600_4045_13_1,"Hotel stay, Singapore",Room per night,24.5
+29_600_4052_13_1,"Hotel stay, United Arab Emirates",Room per night,63.8
+29_600_4053_13_1,"Hotel stay, United States",Room per night,16.1
+25_313_3141_11_1,"Business travel- land, Regular taxi",passenger.km,0.148614925938255
+25_301_3074_4_1,"Business travel- land, Average car",km,0.1666385879194631
+25_315_3147_11_1,"Business travel- land, National rail",passenger.km,0.03546296375838926
+1_100_1003_8_1,"Fuels, LPG",litres,1.5571277838926174

@@ -1,17 +1,16 @@
-"""Every estimate uses the right factor and says where it comes from.
+"""Every estimate uses the right factor and says where it comes from."""
 
-scripts/check_factors.py compares the values themselves with the official UK sheet.
-"""
-
+import csv
 import io
 from decimal import Decimal
+from pathlib import Path
 
 import pytest
 from django.core.management import call_command
-from django.db import connection
+from django.db import IntegrityError, connection, transaction
 from django.db.migrations.executor import MigrationExecutor
 
-from ingestor.factors import FACTORS
+from ingestor.factors import FACTORS, load_factors
 from ingestor.models import ActivityRow, Client, EmissionFactor
 from ingestor.parsers.sap_parser import parse_sap_file
 from ingestor.parsers.travel_parser import AIRPORT_COORDS, UK_AIRPORTS, get_flight_distance_km, parse_travel_file
@@ -38,11 +37,53 @@ def travel(client, line):
     return ActivityRow.objects.get()
 
 
+def test_the_factors_are_those_of_the_official_sheet():
+    """The CSV holds the rows of the UK flat file that are used here (Open Government Licence v3.0)."""
+    with (Path(__file__).parent / "official_uk_factors_2023.csv").open(encoding="utf-8") as file:
+        official = {row["id"]: row for row in csv.DictReader(file)}
+    used = {factor.sheet_id: factor.value for factor in FACTORS.values() if factor.sheet_id}
+    assert used.keys() == official.keys()
+    for sheet_id, value in used.items():
+        row = official[sheet_id]
+        assert value == round(Decimal(row["kg_co2e"]) / (1000 if row["unit"] == "tonnes" else 1), 5), row["name"]
+
+
 def test_lpg_is_estimated_per_kg_not_per_litre(client):
     """The old value of 1.51 was close to the factor per litre, so LPG emissions were about half."""
     row = sap(client, "IN02,FUL-003,2000,KG,20241115,20241120,LPG Pune")
     assert row.emission_factor == Decimal("2.93936")
     assert row.co2e_kg == Decimal("5878.72")
+
+
+def test_lpg_in_litres_does_not_use_the_diesel_factor(client):
+    row = sap(client, "IN02,FUL-003,1000,L,20241115,20241120,LPG Pune")
+    assert row.co2e_kg == Decimal("1557.13")
+
+
+def test_an_unknown_fuel_is_counted_as_diesel_but_flagged(client):
+    row = sap(client, "IN02,FUL-003,100,L,20241115,20241120,Benzin")
+    assert row.emission_factor_ref.factor_key == "diesel_litres"
+    assert "calculated as diesel" in row.flag_reason
+
+
+def test_a_fuel_name_must_be_a_whole_word(client):
+    row = sap(client, "IN02,PKG-001,100,L,20241115,20241120,Gasket sealant")
+    assert row.co2e_kg is None and row.scope == 3
+
+
+@pytest.mark.parametrize(("travel_date", "return_date"), [("2025-01-05", "07/01/2025"), ("05/01/2025", "")])
+def test_an_unreadable_travel_date_is_flagged(client, travel_date, return_date):
+    """An unreadable return date used to turn a return flight into a one-way flight without a word."""
+    assert travel(client, f"T1,FLIGHT,BOM,DEL,{travel_date},{return_date},ECONOMY,,,,\n").is_flagged
+
+
+def test_every_global_factor_exists_once(client):
+    load_factors()
+    with pytest.raises(IntegrityError), transaction.atomic():
+        EmissionFactor.objects.create(
+            factor_key="taxi_km", value=1, source="x", year=2023, unit_numerator="kg", unit_denominator="km",
+            effective_from="2023-01-01",
+        )
 
 
 @pytest.mark.parametrize(

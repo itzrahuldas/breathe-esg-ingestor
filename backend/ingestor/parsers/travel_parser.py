@@ -292,6 +292,8 @@ def parse_travel_file(file_obj: IO[str], client_id: int, user_id: int) -> list[d
         return_date  = _s("return_date")
 
         flags: list[str] = []
+        if travel_date is None:
+            flags.append(f"Cannot read travel_date '{_s('travel_date')}', expected YYYY-MM-DD.")
         co2e_kg: float | None = None
         factor = None
         quantity: float = 0.0
@@ -318,6 +320,8 @@ def parse_travel_file(file_obj: IO[str], client_id: int, user_id: int) -> list[d
 
             # b. Return trip
             is_return = is_return_trip(return_date)
+            if return_date and not is_return:
+                flags.append(f"Cannot read return_date '{return_date}', counted as a one-way flight.")
             if is_return and distance_km > 0:
                 distance_km *= 2
 
