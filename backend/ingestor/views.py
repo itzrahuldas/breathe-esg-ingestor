@@ -21,7 +21,7 @@ import logging
 from datetime import datetime, timezone
 
 from django.db import transaction
-from django.db.models import Sum
+from django.db.models import Count, Q, Sum
 from rest_framework import status
 from rest_framework.pagination import PageNumberPagination
 from rest_framework.parsers import FormParser, MultiPartParser
@@ -384,36 +384,17 @@ class SummaryView(APIView):
     def get(self, request: Request) -> Response:
         qs = ActivityRow.objects.filter(client=client_of(request))
 
-        total_rows = qs.count()
-        pending_review = qs.filter(
-            status__in=[ActivityRow.STATUS_PENDING, ActivityRow.STATUS_REVIEWED]
-        ).count()
-        flagged = qs.filter(is_flagged=True).count()
-        approved = qs.filter(
-            status__in=[ActivityRow.STATUS_APPROVED, ActivityRow.STATUS_LOCKED]
-        ).count()
-        rejected = qs.filter(status=ActivityRow.STATUS_REJECTED).count()
-
-        total_kgco2e = float(
-            qs.aggregate(total=Sum("co2e_kg"))["total"] or 0
+        # One query for all numbers. order_by() removes the default order, which the totals don't need.
+        numbers = qs.order_by().aggregate(
+            total_rows=Count("pk"),
+            pending_review=Count("pk", filter=Q(status__in=[ActivityRow.STATUS_PENDING, ActivityRow.STATUS_REVIEWED])),
+            flagged=Count("pk", filter=Q(is_flagged=True)),
+            approved=Count("pk", filter=Q(status__in=[ActivityRow.STATUS_APPROVED, ActivityRow.STATUS_LOCKED])),
+            rejected=Count("pk", filter=Q(status=ActivityRow.STATUS_REJECTED)),
+            total_kgco2e=Sum("co2e_kg", default=0),
+            **{f"scope_{scope}": Sum("co2e_kg", filter=Q(scope=scope), default=0) for scope in (1, 2, 3)},
         )
-
-        scope_breakdown: dict[str, float] = {}
-        for scope_val in (1, 2, 3):
-            scope_total = qs.filter(scope=scope_val).aggregate(
-                total=Sum("co2e_kg")
-            )["total"]
-            scope_breakdown[str(scope_val)] = float(scope_total or 0)
-
-        data = {
-            "total_rows": total_rows,
-            "pending_review": pending_review,
-            "flagged": flagged,
-            "approved": approved,
-            "rejected": rejected,
-            "total_kgco2e": total_kgco2e,
-            "scope_breakdown": scope_breakdown,
-        }
+        data = {**numbers, "scope_breakdown": {str(scope): numbers[f"scope_{scope}"] for scope in (1, 2, 3)}}
         serializer = SummarySerializer(data)
         return Response(serializer.data, status=status.HTTP_200_OK)
 
