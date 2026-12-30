@@ -58,6 +58,7 @@ INSTALLED_APPS = [
 # Middleware — WhiteNoise must come directly after SecurityMiddleware
 # ------------------------------------------------------------------
 MIDDLEWARE = [
+    "ingestor.middleware.RequestLogMiddleware",  # first, so that it times everything below
     "corsheaders.middleware.CorsMiddleware",
     "django.middleware.security.SecurityMiddleware",
     "whitenoise.middleware.WhiteNoiseMiddleware",   # ← serves static files in prod
