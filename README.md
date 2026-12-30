@@ -1,201 +1,137 @@
 # Breathe ESG Ingestor
 
-A prototype ESG (Environmental, Social & Governance) data ingestion and review
-platform. Upload carbon-activity CSVs from SAP, utility bills, or travel
-bookings — review, flag, approve, and audit every row with full traceability.
+[![CI](https://github.com/itzrahuldas/breathe-esg-ingestor/actions/workflows/ci.yml/badge.svg)](https://github.com/itzrahuldas/breathe-esg-ingestor/actions/workflows/ci.yml)
 
-![Architecture Diagram](Architecture%20Diagram.png)
+Turns CSV files from SAP, electricity bills and travel bookings into CO₂e records that a person reviews. Every number can be traced back to the original row and to an official emission factor.
 
----
+A prototype with a Django REST API, PostgreSQL and a React frontend. The data in it is made up.
 
-## Demo
+**Live demo:** [breathe-esg-ingestor.vercel.app](https://breathe-esg-ingestor.vercel.app). Choose "Look around with the demo account". It is read-only and needs no password. The free server sleeps when nobody uses it, so the first page can take up to a minute.
 
-| Field | Value |
-|---|---|
-| **Backend URL** | `https://breathe-esg-ingestor.onrender.com` |
-| **Frontend URL** | `https://breathe-esg-ingestor.vercel.app` |
-| **Username** | `analyst` |
-| **Password** | `demo1234` |
+![Architecture](Architecture%20Diagram.png)
 
-> **Note:** Render free-tier services spin down after 15 minutes of inactivity.
-> The first request after a cold start may take 30–60 seconds.
+## What it does
 
----
+1. **Reads three kinds of files.** SAP exports with German or English headers, several date formats and units; electricity bills, which it splits by month; and flights, hotels, taxis and trains.
+2. **Estimates emissions** with 20 factors: 19 from the UK government's 2023 sheet and one for the Indian power grid. Each row links to the factor it used.
+3. **Flags what looks wrong** instead of guessing: unknown plants, negative quantities, estimated meter readings, cities without a hotel factor.
+4. **Lets a person approve or reject.** Approved rows are locked. Every step goes into a log that can't be edited.
 
-## Stack
+## Who may see what
 
-| Layer | Technology |
-|---|---|
-| Backend | Django 4.2 + Django REST Framework |
-| Database | PostgreSQL (Render) / SQLite (local dev) |
-| Frontend | React 18 + Vite |
-| Styling | Vanilla CSS (dark-mode design system) |
-| Deployment | Render.com (backend + static frontend + PostgreSQL) |
+- Everything except the two login addresses needs a token. Tokens end after 10 hours, and the server stores only a hash of them.
+- Each user belongs to one client. The client always comes from the login. A request that names another client gets an error, and rows of other clients can't be seen or reviewed.
+- The demo account can look at everything of its client and change nothing.
 
----
+The rules are in [`access.py`](backend/ingestor/access.py), and [`test_access.py`](backend/tests/test_access.py) tries to get around them.
 
-## Project Structure
+## Emission factors
+
+All factors are in [`factors.py`](backend/ingestor/factors.py), each with its row in the official sheet. This command downloads the sheet and compares them:
 
 ```
-breathe-esg-ingestor/
-├── backend/
-│   ├── config/
-│   │   ├── settings.py       ← Django settings (decouple + whitenoise)
-│   │   ├── urls.py           ← Root URL config (7 API endpoints)
-│   │   └── wsgi.py           ← Gunicorn entry point
-│   ├── ingestor/
-│   │   ├── models.py         ← Client, RawUpload, ActivityRow, AuditLog
-│   │   ├── serializers.py    ← DRF serializers
-│   │   ├── views.py          ← 7 API views
-│   │   ├── parsers/
-│   │   │   ├── sap_parser.py     ← SAP MB51 CSV parser
-│   │   │   ├── utility_parser.py ← Utility bill CSV parser
-│   │   │   └── travel_parser.py  ← Travel booking CSV parser
-│   │   ├── fixtures/
-│   │   │   ├── sample_sap.csv
-│   │   │   ├── sample_utility.csv
-│   │   │   └── sample_travel.csv
-│   │   └── management/commands/
-│   │       └── load_sample_data.py
-│   ├── tests/
-│   │   ├── test_sap_parser.py     (56 tests)
-│   │   ├── test_utility_parser.py (54 tests)
-│   │   ├── test_travel_parser.py  (57 tests)
-│   │   ├── test_api_views.py      (64 tests)
-│   │   └── test_removed_endpoints.py (16 tests)
-│   ├── requirements.txt
-│   ├── Procfile
-│   └── manage.py
-├── frontend/
-│   ├── src/
-│   │   ├── api.js            ← Central API client
-│   │   ├── App.jsx           ← Router + layout
-│   │   ├── index.css         ← Design system (dark-mode)
-│   │   ├── components/
-│   │   │   ├── Navbar.jsx
-│   │   │   ├── Toast.jsx
-│   │   │   └── RejectModal.jsx
-│   │   └── pages/
-│   │       ├── Dashboard.jsx  ← Metric cards + scope bar
-│   │       ├── Upload.jsx     ← Drag-and-drop zones (SAP/Utility/Travel)
-│   │       ├── Review.jsx     ← Filterable table + approve/reject/bulk-approve
-│   │       └── AuditLog.jsx   ← Append-only event timeline
-│   ├── .env
-│   └── vite.config.js
-└── render.yaml               ← One-click Render deployment
+cd backend
+python scripts/check_factors.py
 ```
 
----
+[`docs/SOURCES.md`](docs/SOURCES.md#emission-factors) lists every value with its source.
 
-## Hard Constraints (always enforced)
+## Response times
 
-1. **Raw data immutability** — `RawUpload.raw_payload` (JSONField) is written once, never updated.
-2. **LOCKED rows** — Once an `ActivityRow` reaches `LOCKED` status, no field can be changed.
-3. **Append-only audit log** — `AuditLog` has no `update` or `delete` paths; enforced in `save()` and `delete()`.
-4. **Multi-tenancy** — Every model carries a `client` ForeignKey.
-5. **Rule-based parsing** — No ML, no fuzzy matching. All parsing is deterministic.
+Median with 10,000 stored rows on PostgreSQL 16, measured on a laptop with `scripts/measure_response_times.py`. The web server and the network are not included.
 
----
+| Request | Database queries | Median | 95% are faster than |
+|---|---:|---:|---:|
+| `GET /api/summary/` | 5 | 18 ms | 24 ms |
+| `GET /api/rows/` (50 rows) | 6 | 54 ms | 69 ms |
+| `GET /api/rows/?status=FLAGGED` | 6 | 34 ms | 42 ms |
+| `GET /api/audit-log/` (100 entries) | 6 | 22 ms | 27 ms |
+| `POST /api/upload/` (500 SAP rows) | 2,009 | 3,060 ms | 3,092 ms |
 
-## Local Development
+The upload is slow because it writes every row, its original and its log entry one by one.
 
-### Backend
+Every request is logged with method, path, status, time and user:
 
-```bash
+```
+GET /api/rows/ 200 47.3 ms user=2
+```
+
+## Run it
+
+You need Python 3.11 or newer and Node 24.
+
+**Backend**
+
+```
 cd backend
 python -m venv .venv
-source .venv/bin/activate   # Windows: .venv\Scripts\activate
-pip install -r requirements.txt
-
-# Run migrations & seed sample data
+.venv\Scripts\activate
+pip install -r requirements-dev.txt
 python manage.py migrate
 python manage.py load_sample_data
-
-# Start server
-python manage.py runserver   # → http://localhost:8000
+python manage.py changepassword analyst
+python manage.py runserver
 ```
 
-### Frontend
+On macOS or Linux, activate with `source .venv/bin/activate`. `changepassword` asks for a password for the user `analyst`, who may upload and approve. Without it you can still use the demo account.
 
-```bash
+**Frontend**, in a second terminal
+
+```
 cd frontend
-npm install
-npm run dev   # → http://localhost:5173
+npm ci
+npm run dev
 ```
 
-Create `frontend/.env`:
-```
-VITE_API_BASE_URL=http://localhost:8000
-VITE_CLIENT_ID=1
-```
+Open http://localhost:5173. To try an upload, use the files in `backend/ingestor/fixtures`.
 
-### Run tests (247 tests)
+**Tests**
 
-```bash
+```
 cd backend
-python -m pytest tests/ -v
+pytest
 ```
 
----
+CI runs the tests on SQLite and PostgreSQL, and also checks and builds the frontend.
 
-## API Reference
+## API
 
-| Method | Endpoint | Description |
+| Method | Address | Purpose |
 |---|---|---|
-| `POST` | `/api/upload/` | Upload CSV (SAP/UTILITY/TRAVEL) |
-| `GET` | `/api/rows/` | List ActivityRows (paginated, filterable) |
-| `PATCH` | `/api/rows/{id}/approve/` | Approve → Lock row |
-| `PATCH` | `/api/rows/{id}/reject/` | Reject row (reason required) |
-| `POST` | `/api/rows/bulk-approve/` | Bulk approve by ID list |
-| `GET` | `/api/summary/` | Aggregate metrics for client |
-| `GET` | `/api/audit-log/` | AuditLog entries (append-only) |
+| `POST` | `/api/login/` | Username and password → token |
+| `POST` | `/api/demo-login/` | Token for the read-only demo account |
+| `POST` | `/api/logout/` | End this token |
+| `GET` | `/api/me/` | Current user, client and rights |
+| `POST` | `/api/upload/` | Upload a CSV file (`SAP`, `UTILITY` or `TRAVEL`) |
+| `GET` | `/api/rows/` | Rows, 50 per page, with filters |
+| `PATCH` | `/api/rows/{id}/approve/` | Approve and lock a row |
+| `PATCH` | `/api/rows/{id}/reject/` | Reject a row, with a reason |
+| `POST` | `/api/rows/bulk-approve/` | Approve several rows |
+| `GET` | `/api/summary/` | Totals per status and scope |
+| `GET` | `/api/audit-log/` | All events, newest first |
 
----
+Send the token as `Authorization: Token <token>`.
 
-## Render Deployment
+## Deploy
 
-### One-click via render.yaml
+`render.yaml` describes the backend and the database for [Render](https://render.com). The start command creates the tables and the demo data. The frontend is on Vercel.
 
-1. Push this repo to GitHub.
-2. Go to [render.com/dashboard](https://dashboard.render.com/) → **New → Blueprint**.
-3. Connect the repo — Render will read `render.yaml` and create:
-   - `breathe-esg-backend` (Python web service)
-   - `breathe-esg-frontend` (Static site)
-   - `breathe-esg-db` (PostgreSQL, free tier)
-4. Wait ~5 minutes for the first build. Sample data loads automatically.
-5. Visit the frontend URL and log in with `analyst` / `demo1234`.
+| Setting | Where | Value |
+|---|---|---|
+| `DATABASE_URL` | backend | PostgreSQL address |
+| `DJANGO_SECRET_KEY` | backend | any long random text |
+| `CORS_ALLOWED_ORIGINS` | backend | address of the frontend |
+| `ANALYST_PASSWORD` | backend | password of the user `analyst`; without it, only the demo login works |
+| `VITE_API_BASE_URL` | frontend | address of the backend |
 
-### Manual environment variables (if not using render.yaml)
+To load the demo data again, run `python manage.py seed_mock_data --reset`. It deletes only the demo client.
 
-| Variable | Value |
-|---|---|
-| `DJANGO_SECRET_KEY` | Any long random string |
-| `DATABASE_URL` | Render PostgreSQL internal URL |
-| `DEBUG` | `False` |
-| `ALLOWED_HOSTS` | `*` (prototype) |
-| `CORS_ALLOW_ALL` | `True` |
-| `VITE_API_BASE_URL` | `https://breathe-esg-ingestor.onrender.com` |
-| `VITE_CLIENT_ID` | `1` |
+## Limits
 
----
+- All factors are from 2023, also for later activities. A real report uses the factors of each year.
+- Natural gas and electricity from SAP files get no estimate yet, and every electricity bill uses the Indian grid factor.
+- Flights work for ten airports, hotels for eleven cities.
+- Files are read during the request, so very large files would time out.
+- There is no screen to manage users, and no single sign-on.
 
-## Sample Data Summary
-
-After `load_sample_data`, the database contains:
-
-| Source | Rows | Flagged | Intentional flags |
-|---|---|---|---|
-| SAP | 8 | 2 | `XX99` unknown plant, negative qty return |
-| Utility | 11 | 4 | Estimated reads, zero consumption, month splits |
-| Travel | 8 | 1 | Ground trip missing origin/destination |
-| **Total** | **27** | **7** | **~29,212 kgCO₂e** |
-
----
-
-## Design Decisions
-
-- **No JWT** — Session + BasicAuth for prototype simplicity.
-- **No ML** — All parsing is rule-based and deterministic.
-- **No PDF parsing** — Deliberate cut; only CSV ingestion.
-- **Month splitting** — Utility bills spanning calendar months are proportionally split by day count into one `ActivityRow` per month for accurate period reporting.
-- **Return flight doubling** — `is_return_trip()` checks for a non-blank parseable `return_date`; if true, distance is doubled before applying the emission factor.
+More in the docs: [data model](docs/MODEL.md), [decisions](docs/DECISIONS.md), [trade-offs](docs/TRADEOFFS.md), [sources](docs/SOURCES.md).
