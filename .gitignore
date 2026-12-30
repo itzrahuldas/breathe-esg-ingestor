@@ -3,6 +3,10 @@
 *.pyo
 *.pyd
 __pycache__/
+.pytest_cache/
+.ruff_cache/
+pytest_out.txt
+tb.txt
 *.egg-info/
 .eggs/
 dist/
