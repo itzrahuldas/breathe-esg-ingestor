@@ -28,23 +28,10 @@ from datetime import date
 from decimal import Decimal, InvalidOperation
 from typing import IO
 
+from ingestor.factors import load_factors
 from ingestor.models import ActivityRow, AuditLog, Client, PlantCode, RawUpload
 
 logger = logging.getLogger(__name__)
-
-# ---------------------------------------------------------------------------
-# Hardcoded emission factors (DEFRA 2023, source noted per factor)
-# ---------------------------------------------------------------------------
-
-#: kgCO2e per litre of diesel — DEFRA 2023
-DIESEL_LITRES: float = 2.68
-
-#: kgCO2e per litre of petrol — DEFRA 2023
-PETROL_LITRES: float = 2.31
-
-#: kgCO2e per kg of LPG — DEFRA 2023
-LPG_KG: float = 1.51
-
 
 # ---------------------------------------------------------------------------
 # SAP header normalisation map (German & English variants)
@@ -280,6 +267,7 @@ def parse_sap_file(file_obj: IO[str], client_id: int, user_id: int) -> list[int]
         If ``client_id`` does not correspond to a known tenant.
     """
     client = Client.objects.get(pk=client_id)
+    factors = load_factors()
     created_ids: list[int] = []
 
     # Wrap raw bytes in a text wrapper if necessary
@@ -372,12 +360,10 @@ def parse_sap_file(file_obj: IO[str], client_id: int, user_id: int) -> list[int]
         row_status = ActivityRow.STATUS_FLAGGED if is_flagged else ActivityRow.STATUS_PENDING
 
         # ------------------------------------------------------------------ g  Emission estimate
-        emission_factor_val: float | None = _estimate_emission_factor(
-            mat_num, description, norm_unit
-        )
+        factor = factors.get(_factor_key(mat_num, description, norm_unit))
         co2e_kg: float | None = None
-        if emission_factor_val is not None and norm_qty > 0:
-            co2e_kg = round(norm_qty * emission_factor_val, 4)
+        if factor is not None and norm_qty > 0:
+            co2e_kg = round(norm_qty * float(factor.value), 4)
 
         # ------------------------------------------------------------------ g  RawUpload (immutable)
         raw_upload = RawUpload.objects.create(
@@ -405,11 +391,8 @@ def parse_sap_file(file_obj: IO[str], client_id: int, user_id: int) -> list[int]
             unit=norm_unit or raw_meins,
             scope=scope,
             category=category,
-            emission_factor=(
-                Decimal(str(emission_factor_val))
-                if emission_factor_val is not None
-                else None
-            ),
+            emission_factor=factor.value if factor else None,
+            emission_factor_ref=factor,
             co2e_kg=Decimal(str(co2e_kg)) if co2e_kg is not None else None,
             status=row_status,
             is_flagged=is_flagged,
@@ -448,11 +431,9 @@ def parse_sap_file(file_obj: IO[str], client_id: int, user_id: int) -> list[int]
 # ---------------------------------------------------------------------------
 
 
-def _estimate_emission_factor(
-    material_number: str, description: str, unit: str
-) -> float | None:
+def _factor_key(material_number: str, description: str, unit: str) -> str | None:
     """
-    Apply hardcoded DEFRA 2023 emission factors based on material and unit.
+    Choose the emission factor (a key of ingestor.factors.FACTORS) by material and unit.
 
     Returns ``None`` when no factor can be confidently matched
     (avoids fabricating numbers for unknown material/unit combos).
@@ -463,17 +444,12 @@ def _estimate_emission_factor(
     if unit_lower == "litres":
         # Petrol keyword takes priority over material-number prefix
         if "petrol" in desc_lower:
-            return PETROL_LITRES
-        if "diesel" in desc_lower:
-            return DIESEL_LITRES
-        # FUL- prefix without a specific keyword → diesel as conservative default
-        if material_number.upper().startswith("FUL-"):
-            return DIESEL_LITRES
-        # Other fuel keywords → diesel as conservative default
-        if any(kw in desc_lower for kw in _FUEL_KEYWORDS):
-            return DIESEL_LITRES
+            return "petrol_litres"
+        # FUL- prefix or another fuel keyword → diesel as conservative default
+        if material_number.upper().startswith("FUL-") or any(kw in desc_lower for kw in _FUEL_KEYWORDS):
+            return "diesel_litres"
 
-    if unit_lower == "kg" and ("lpg" in desc_lower):
-        return LPG_KG
+    if unit_lower == "kg" and "lpg" in desc_lower:
+        return "lpg_kg"
 
     return None

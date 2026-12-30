@@ -133,8 +133,8 @@ Implementation: `split_billing_period()` in `utility_parser.py`.
    not align with the client's GHG inventory boundary.)
 
 3. **Which emission factor database does your audit team accept?**
-   (DEFRA 2023 is used throughout. Some Indian regulators require CEA factors
-   for electricity, which is already in place. Some clients may require
+   (The UK government's 2023 factors are used, and the CEA factor for Indian
+   electricity. Some clients may require
    EPA, GHG Protocol, or a client-specific government mandate.)
 
 4. **Is multi-user access needed before go-live?**

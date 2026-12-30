@@ -4,8 +4,8 @@ ingestor/parsers/travel_parser.py
 Rule-based parser for corporate travel booking CSV exports.
 
 Handles three travel types:
-  FLIGHT — great-circle distance via haversine + cabin-class emission factor
-  HOTEL  — per-night emission factor
+  FLIGHT — great-circle distance via haversine + emission factor per route and cabin class
+  HOTEL  — per-night emission factor of the country
   GROUND — per-km emission factor by transport mode (TAXI, RAIL, …)
 
 All travel rows → scope=3 (upstream / business travel).
@@ -28,6 +28,7 @@ from datetime import date
 from decimal import Decimal, InvalidOperation
 from typing import IO
 
+from ingestor.factors import load_factors
 from ingestor.models import ActivityRow, AuditLog, Client, RawUpload
 
 logger = logging.getLogger(__name__)
@@ -49,44 +50,50 @@ AIRPORT_COORDS: dict[str, tuple[float, float]] = {
     "JFK": (40.6413, -73.7781),
 }
 
+UK_AIRPORTS = {"LHR"}
+
 # ---------------------------------------------------------------------------
-# Hardcoded emission factors (DEFRA 2023, with RFI applied to flights)
+# Which factor of ingestor.factors a booking uses
 # ---------------------------------------------------------------------------
 
-#: kgCO2e per passenger-km — economy class, includes RFI — DEFRA 2023
-FLIGHT_ECONOMY_KM: float = 0.133
-
-#: kgCO2e per passenger-km — business class — DEFRA 2023
-FLIGHT_BUSINESS_KM: float = 0.295
-
-#: kgCO2e per passenger-km — first class — DEFRA 2023
-FLIGHT_FIRST_KM: float = 0.430
-
-#: kgCO2e per hotel room-night — DEFRA 2023
-HOTEL_NIGHT: float = 31.0
-
-#: kgCO2e per km — taxi / private car — DEFRA 2023
-TAXI_KM: float = 0.149
-
-#: kgCO2e per km — rail — DEFRA 2023
-RAIL_KM: float = 0.041
-
-# Cabin-class → emission factor lookup
-_CABIN_FACTORS: dict[str, float] = {
-    "ECONOMY":       FLIGHT_ECONOMY_KM,
-    "ECONOMY PLUS":  FLIGHT_ECONOMY_KM,    # treat as economy
-    "PREMIUM":       FLIGHT_BUSINESS_KM,   # treat as business
-    "BUSINESS":      FLIGHT_BUSINESS_KM,
-    "FIRST":         FLIGHT_FIRST_KM,
+# The UK sheet has one set of flight factors for routes to and from the UK and one for all others.
+# Every UK route between the airports above is long-haul (more than 3,700 km).
+_CABINS: dict[str, str] = {
+    "ECONOMY":       "economy",
+    "ECONOMY PLUS":  "economy",    # treat as economy
+    "PREMIUM":       "premium",
+    "BUSINESS":      "business",
+    "FIRST":         "first",
 }
 
-# Transport-mode → emission factor lookup
-_GROUND_FACTORS: dict[str, float] = {
-    "TAXI":  TAXI_KM,
-    "CAR":   TAXI_KM,
-    "RAIL":  RAIL_KM,
-    "TRAIN": RAIL_KM,
+# Hotel factors differ per country, from 11.5 (London) to 63.8 (UAE) kg per night.
+_HOTEL_FACTORS: dict[str, str] = {
+    "BANGALORE": "hotel_india_night",
+    "BENGALURU": "hotel_india_night",
+    "CHENNAI":   "hotel_india_night",
+    "DELHI":     "hotel_india_night",
+    "DUBAI":     "hotel_uae_night",
+    "HYDERABAD": "hotel_india_night",
+    "KOLKATA":   "hotel_india_night",
+    "LONDON":    "hotel_london_night",
+    "MUMBAI":    "hotel_india_night",
+    "NEW DELHI": "hotel_india_night",
+    "NEW YORK":  "hotel_usa_night",
+    "PUNE":      "hotel_india_night",
+    "SINGAPORE": "hotel_singapore_night",
 }
+
+_GROUND_FACTORS: dict[str, str] = {
+    "TAXI":  "taxi_km",
+    "CAR":   "car_km",
+    "RAIL":  "rail_km",
+    "TRAIN": "rail_km",
+}
+
+
+def flight_factor_key(origin: str, destination: str, cabin: str) -> str:
+    route = "uk_long_haul" if {origin, destination} & UK_AIRPORTS else "non_uk"
+    return f"flight_{route}_{_CABINS[cabin]}_km"
 
 
 # ===========================================================================
@@ -224,15 +231,15 @@ def parse_travel_file(file_obj: IO[str], client_id: int, user_id: int) -> list[d
     **FLIGHT**
       a. ``get_flight_distance_km(origin, destination)``
       b. If ``return_date`` present: distance × 2
-      c. Pick emission factor from ``cabin_class``
+      c. Pick emission factor from the route (UK or not) and ``cabin_class``
       d. ``co2e_kg = distance × factor``
       e. ``category = 'business_travel_air'``
       f. Flag if IATA code not in :data:`AIRPORT_COORDS`
 
     **HOTEL**
-      a. ``co2e_kg = hotel_nights × HOTEL_NIGHT``
+      a. ``co2e_kg = hotel_nights × factor`` (by country of ``hotel_city``)
       b. ``category = 'business_travel_hotel'``
-      c. Flag if ``hotel_nights`` is missing or ≤ 0
+      c. Flag if ``hotel_nights`` is missing or ≤ 0, or if the city has no factor
 
     **GROUND**
       a. ``co2e_kg = ground_km × factor`` (by ``transport_mode``)
@@ -263,6 +270,7 @@ def parse_travel_file(file_obj: IO[str], client_id: int, user_id: int) -> list[d
         If ``client_id`` does not correspond to a known tenant.
     """
     client = Client.objects.get(pk=client_id)
+    factors = load_factors()
     results: list[dict] = []
 
     if isinstance(file_obj, (bytes, bytearray)):
@@ -285,7 +293,7 @@ def parse_travel_file(file_obj: IO[str], client_id: int, user_id: int) -> list[d
 
         flags: list[str] = []
         co2e_kg: float | None = None
-        emission_factor_val: float | None = None
+        factor = None
         quantity: float = 0.0
         unit: str = ""
         category: str = ""
@@ -316,18 +324,17 @@ def parse_travel_file(file_obj: IO[str], client_id: int, user_id: int) -> list[d
             quantity = distance_km
 
             # c. Cabin class factor
-            ef = _CABIN_FACTORS.get(cabin)
-            if ef is None:
+            if cabin not in _CABINS:
                 flags.append(
                     f"Unknown cabin class '{cabin}'. "
-                    f"Supported: {', '.join(_CABIN_FACTORS.keys())}."
+                    f"Supported: {', '.join(_CABINS.keys())}."
                 )
             else:
-                emission_factor_val = ef
+                factor = factors[flight_factor_key(origin, destination, cabin)]
 
             # d. Emissions
-            if distance_km > 0 and ef is not None:
-                co2e_kg = round(distance_km * ef, 4)
+            if distance_km > 0 and factor is not None:
+                co2e_kg = round(distance_km * float(factor.value), 4)
 
         # ==================================================================
         elif travel_type == "HOTEL":
@@ -343,11 +350,14 @@ def parse_travel_file(file_obj: IO[str], client_id: int, user_id: int) -> list[d
                 hotel_nights = 0.0
                 flags.append(f"Cannot parse hotel_nights '{raw_nights}'.")
 
+            factor = factors.get(_HOTEL_FACTORS.get(hotel_city.upper()))
+            if factor is None:
+                flags.append(f"No hotel factor for city '{hotel_city}'.")
             if hotel_nights <= 0:
                 flags.append("Zero or missing hotel nights.")
-            else:
-                emission_factor_val = HOTEL_NIGHT
-                co2e_kg = round(hotel_nights * HOTEL_NIGHT, 4)
+                factor = None
+            elif factor is not None:
+                co2e_kg = round(hotel_nights * float(factor.value), 4)
 
             quantity = hotel_nights
 
@@ -368,17 +378,14 @@ def parse_travel_file(file_obj: IO[str], client_id: int, user_id: int) -> list[d
             if ground_km <= 0:
                 flags.append("Zero or missing ground distance (km).")
 
-            ef_ground = _GROUND_FACTORS.get(transport_mode)
-            if ef_ground is None:
+            factor = factors.get(_GROUND_FACTORS.get(transport_mode))
+            if factor is None:
                 flags.append(
                     f"Unknown transport_mode '{transport_mode}'. "
                     f"Supported: {', '.join(_GROUND_FACTORS.keys())}."
                 )
-            else:
-                emission_factor_val = ef_ground
-
-            if ground_km > 0 and ef_ground is not None:
-                co2e_kg = round(ground_km * ef_ground, 4)
+            elif ground_km > 0:
+                co2e_kg = round(ground_km * float(factor.value), 4)
 
             quantity = ground_km
 
@@ -419,11 +426,8 @@ def parse_travel_file(file_obj: IO[str], client_id: int, user_id: int) -> list[d
             unit=unit,
             scope=3,                              # All travel → Scope 3
             category=category,
-            emission_factor=(
-                Decimal(str(emission_factor_val))
-                if emission_factor_val is not None
-                else None
-            ),
+            emission_factor=factor.value if factor else None,
+            emission_factor_ref=factor,
             co2e_kg=Decimal(str(co2e_kg)) if co2e_kg is not None else None,
             status=row_status,
             is_flagged=is_flagged,

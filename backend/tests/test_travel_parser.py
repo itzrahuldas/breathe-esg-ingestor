@@ -33,19 +33,21 @@ from decimal import Decimal
 import pytest
 from django.test import TestCase
 
+from ingestor.factors import FACTORS
 from ingestor.models import ActivityRow, AuditLog, Client, RawUpload
 from ingestor.parsers.travel_parser import (
     AIRPORT_COORDS,
-    FLIGHT_BUSINESS_KM,
-    FLIGHT_ECONOMY_KM,
-    HOTEL_NIGHT,
-    RAIL_KM,
-    TAXI_KM,
     get_flight_distance_km,
     haversine_km,
     is_return_trip,
     parse_travel_file,
 )
+
+FLIGHT_ECONOMY_KM = float(FACTORS["flight_non_uk_economy_km"].value)
+FLIGHT_BUSINESS_KM = float(FACTORS["flight_uk_long_haul_business_km"].value)
+HOTEL_NIGHT = float(FACTORS["hotel_india_night"].value)
+TAXI_KM = float(FACTORS["taxi_km"].value)
+RAIL_KM = float(FACTORS["rail_km"].value)
 
 
 # ===========================================================================
@@ -310,12 +312,12 @@ class TestParseTravelFile(TestCase):
     # ------------------------------------------------------------------
 
     def test_row3_hotel_co2e(self):
-        """2 nights × 31.0 kgCO2e = 62.0 kgCO2e"""
+        """2 nights × 58.9 kgCO2e = 117.8 kgCO2e"""
         csv_io = _make_csv([
             "TRV-003,HOTEL,,,2024-01-15,2024-01-17,,2,New Delhi,,",
         ])
         results = parse_travel_file(csv_io, self.client_obj.pk, self.user_id)
-        assert results[0]["co2e_kg"] == pytest.approx(62.0, rel=1e-6)
+        assert results[0]["co2e_kg"] == pytest.approx(117.8, rel=1e-6)
 
     def test_row3_hotel_emission_factor(self):
         csv_io = _make_csv([
@@ -355,7 +357,7 @@ class TestParseTravelFile(TestCase):
     # ------------------------------------------------------------------
 
     def test_row4_taxi_co2e(self):
-        """148 km × 0.149 = 22.052 kgCO2e"""
+        """148 km × 0.14861 = 21.9943 kgCO2e"""
         expected = round(148 * TAXI_KM, 4)
         csv_io = _make_csv([
             "TRV-004,GROUND,Pune,Mumbai,2024-01-20,,,,,148,TAXI",
@@ -442,7 +444,7 @@ class TestParseTravelFile(TestCase):
         assert results[0]["is_flagged"] is True
 
     def test_rail_transport_mode(self):
-        """RAIL uses RAIL_KM factor."""
+        """RAIL uses the rail factor."""
         expected = round(200 * RAIL_KM, 4)
         csv_io = _make_csv([
             "TRV-R01,GROUND,Delhi,Agra,2024-03-01,,,,,200,RAIL",

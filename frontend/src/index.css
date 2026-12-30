@@ -314,3 +314,6 @@ tbody tr.row-rejected { opacity: .55; }
   .navbar { padding: 0 16px; }
   .filter-bar { gap: 8px; }
 }
+
+/* Emission factor and link to its source, under the kgCO2e value */
+.factor-link { display: block; font-size: .7rem; font-weight: 400; color: var(--text-secondary); }

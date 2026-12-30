@@ -27,15 +27,17 @@ from decimal import Decimal
 import pytest
 from django.test import TestCase
 
+from ingestor.factors import FACTORS
 from ingestor.models import ActivityRow, AuditLog, Client, RawUpload
 from ingestor.parsers.utility_parser import (
-    INDIA_GRID_KWH,
     MAX_BILLING_DAYS,
     normalize_utility_unit,
     parse_utility_date,
     parse_utility_file,
     split_billing_period,
 )
+
+INDIA_GRID_KWH = float(FACTORS["india_grid_kwh"].value)
 
 
 # ===========================================================================

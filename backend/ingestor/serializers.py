@@ -19,6 +19,7 @@ class ActivityRowSerializer(serializers.ModelSerializer):
       - activity_date_start: alias for document_date
       - activity_date_end: alias for posting_date
       - kgco2e: alias for co2e_kg
+      - emission_factor_source: where the emission factor comes from
     """
 
     source_type = serializers.SerializerMethodField()
@@ -29,6 +30,7 @@ class ActivityRowSerializer(serializers.ModelSerializer):
         source="co2e_kg", max_digits=18, decimal_places=4,
         read_only=True, allow_null=True
     )
+    emission_factor_source = serializers.SerializerMethodField()
 
     class Meta:
         model = ActivityRow
@@ -51,6 +53,7 @@ class ActivityRowSerializer(serializers.ModelSerializer):
             "emission_factor",
             "emission_factor_ref",
             "emission_factor_ref_id",
+            "emission_factor_source",
             "reviewed_by_id",
             "reviewed_at",
             "is_edited",
@@ -64,6 +67,10 @@ class ActivityRowSerializer(serializers.ModelSerializer):
 
     def get_source_type(self, obj: ActivityRow) -> str:
         return obj.raw_upload.source_system
+
+    def get_emission_factor_source(self, obj: ActivityRow) -> dict[str, str] | None:
+        factor = obj.emission_factor_ref
+        return factor and {"name": factor.source, "row": factor.source_row, "url": factor.source_url}
 
 
 class AuditLogSerializer(serializers.ModelSerializer):

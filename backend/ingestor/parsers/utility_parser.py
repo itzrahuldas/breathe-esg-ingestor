@@ -30,16 +30,10 @@ from datetime import date, timedelta
 from decimal import Decimal, InvalidOperation
 from typing import IO
 
+from ingestor.factors import load_factors
 from ingestor.models import ActivityRow, AuditLog, Client, RawUpload
 
 logger = logging.getLogger(__name__)
-
-# ---------------------------------------------------------------------------
-# Hardcoded emission factor (CEA India 2023)
-# ---------------------------------------------------------------------------
-
-#: kgCO2e per kWh — Central Electricity Authority, India Grid 2023
-INDIA_GRID_KWH: float = 0.716
 
 # ---------------------------------------------------------------------------
 # Flag thresholds
@@ -324,6 +318,7 @@ def parse_utility_file(file_obj: IO[str], client_id: int, user_id: int) -> list[
         If ``client_id`` does not correspond to a known tenant.
     """
     client = Client.objects.get(pk=client_id)
+    grid_factor = load_factors()["india_grid_kwh"]
     results: list[dict] = []
 
     # Handle bytes input
@@ -451,11 +446,9 @@ def parse_utility_file(file_obj: IO[str], client_id: int, user_id: int) -> list[
 
             # Emission estimate
             co2e_kg: float | None = None
-            emission_factor_val: float | None = None
-
-            if slice_consumption > 0 and not unit_flag:
-                emission_factor_val = INDIA_GRID_KWH
-                co2e_kg = round(slice_consumption * INDIA_GRID_KWH, 4)
+            factor = grid_factor if slice_consumption > 0 and not unit_flag else None
+            if factor is not None:
+                co2e_kg = round(slice_consumption * float(factor.value), 4)
 
             try:
                 qty_decimal = Decimal(str(slice_consumption))
@@ -478,11 +471,8 @@ def parse_utility_file(file_obj: IO[str], client_id: int, user_id: int) -> list[
                 unit=norm_unit or raw_unit,
                 scope=2,                        # g. Always Scope 2 for electricity
                 category="purchased_electricity",
-                emission_factor=(
-                    Decimal(str(emission_factor_val))
-                    if emission_factor_val is not None
-                    else None
-                ),
+                emission_factor=factor.value if factor else None,
+                emission_factor_ref=factor,
                 co2e_kg=Decimal(str(co2e_kg)) if co2e_kg is not None else None,
                 status=row_status,
                 is_flagged=is_flagged,

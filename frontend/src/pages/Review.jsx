@@ -194,7 +194,15 @@ export default function Review() {
                   </td>
                   <td style={{ textAlign:'right', fontVariantNumeric:'tabular-nums' }}>{fmtNum(r.quantity)}</td>
                   <td style={{ color:'var(--text-secondary)', fontSize:'.78rem' }}>{r.unit}</td>
-                  <td style={{ textAlign:'right', fontVariantNumeric:'tabular-nums', fontWeight:600 }}>{fmtNum(r.kgco2e)}</td>
+                  <td style={{ textAlign:'right', fontVariantNumeric:'tabular-nums', fontWeight:600 }}>
+                    {fmtNum(r.kgco2e)}
+                    {r.emission_factor_source && (
+                      <a className="factor-link" href={r.emission_factor_source.url} target="_blank" rel="noreferrer"
+                        title={`${r.emission_factor_source.name}: ${r.emission_factor_source.row}`}>
+                        × {Number(r.emission_factor)}
+                      </a>
+                    )}
+                  </td>
                   <td><StatusBadge status={r.status} isFlagged={r.is_flagged} /></td>
                   <td><span className="flag-chip">{humaniseFlag(r.flag_reason)}</span></td>
                   <td>

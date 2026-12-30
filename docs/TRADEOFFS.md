@@ -30,28 +30,18 @@ management screen in the dashboard.
 
 ---
 
-## 2. No versioned emission factor pipeline (partial)
+## 2. Emission factors of one year only
 
 **What was built:**
-`EmissionFactor` model with `source`, `year`, `effective_from`, `effective_to`, and a
-client-override mechanism. 10 global defaults seeded on `GET /api/setup/` (DEFRA 2023,
-CEA 2023). `ActivityRow.emission_factor_ref` FK exists and is PROTECT-constrained.
+All factors are in one place, `ingestor/factors.py`, with the row of the official sheet they come
+from. Every estimated `ActivityRow` points to its `EmissionFactor` record and so to the source.
 
 **What was not built:**
-Parsers still use hardcoded module-level constants rather than looking up `EmissionFactor`
-rows at parse time. The FK `emission_factor_ref` on `ActivityRow` exists but is not
-populated during ingestion.
-
-**Why not completed:**
-Wiring parsers to do a DB lookup per row adds latency and requires handling the case where
-no factor exists for a given key + date combination. For a prototype where all data is from
-2023-2024 and all factors are seeded, hardcoded constants produce identical results with
-zero complexity.
+Choosing the factor by activity date, and overrides per client. Only the 2023 factors are stored.
 
 **What I would build next:**
-A `get_emission_factor(client, factor_key, activity_date)` helper that queries
-`EmissionFactor` with date range filtering, called from each parser instead of using module
-constants.
+Load the sheets of the other years and pick the factor whose `effective_from` and `effective_to`
+contain the activity date.
 
 ---
 

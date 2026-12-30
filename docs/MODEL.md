@@ -121,6 +121,8 @@ class EmissionFactor(models.Model):
                                          null=True, blank=True,
                                          related_name="emission_factors")
     source           = models.CharField(max_length=50)
+    source_url       = models.URLField(blank=True)
+    source_row       = models.CharField(max_length=200, blank=True)
     year             = models.IntegerField()
     factor_key       = models.CharField(max_length=100)
     value            = models.DecimalField(max_digits=10, decimal_places=6)
@@ -135,26 +137,13 @@ class EmissionFactor(models.Model):
         ordering = ["-effective_from"]
 ```
 
-**Why it exists — versioned, auditable emission factors.** This model solves the problem of hardcoded constants losing historical accuracy. DEFRA updates factors annually, so I built this table to give us versioned factors that let us look up exactly what the India grid factor was on a specific date. The parsers still use hardcoded constants for now. In production, they need to be wired up to query this table so calculations are fully auditable.
+**Why it exists — versioned, auditable emission factors.** This model solves the problem of hardcoded constants losing historical accuracy. The UK government updates its factors every year, so this table can hold several versions of a factor. The values are written down once, in `ingestor/factors.py`. The first upload stores them here, and every estimated row points to the record it used, with a link to the source.
 
-**`client` field — global defaults vs client overrides.** `client=None` means the factor is a global default available to all tenants. `client=<Client>` means I overrode the global default for that tenant only. My parsers resolve this by checking for a client-specific factor first, then falling back to the global one.
+**`client` field — global defaults vs client overrides.** `client=None` means the factor is a global default available to all tenants. `client=<Client>` means I overrode the global default for that tenant only. The parsers only use the global factors so far.
 
-**`effective_from` / `effective_to` — time-bounded validity.** A factor with `effective_to=None` is currently active. When DEFRA publishes updated factors, I insert a new row with a new `effective_from` — I never modify old rows. This preserves the historical record of what factor was valid at what time.
+**`effective_from` / `effective_to` — time-bounded validity.** A factor with `effective_to=None` is currently active. When the UK government publishes updated factors, I insert a new row with a new `effective_from` — I never modify old rows. This preserves the historical record of what factor was valid at what time.
 
-**Seeded global defaults (10 factors on first setup):**
-
-| factor_key | value | source | unit |
-|---|---|---|---|
-| `diesel_litres` | 2.68 | DEFRA 2023 | kgCO2e/litre |
-| `petrol_litres` | 2.31 | DEFRA 2023 | kgCO2e/litre |
-| `lpg_kg` | 1.51 | DEFRA 2023 | kgCO2e/kg |
-| `india_grid_kwh` | 0.716 | CEA 2023 | kgCO2e/kWh |
-| `flight_economy_km` | 0.133 | DEFRA 2023 | kgCO2e/km |
-| `flight_business_km` | 0.295 | DEFRA 2023 | kgCO2e/km |
-| `flight_first_km` | 0.430 | DEFRA 2023 | kgCO2e/km |
-| `hotel_night` | 31.0 | DEFRA 2023 | kgCO2e/night |
-| `taxi_km` | 0.149 | DEFRA 2023 | kgCO2e/km |
-| `rail_km` | 0.041 | DEFRA 2023 | kgCO2e/km |
+**Values and sources:** see the table in [SOURCES.md](SOURCES.md#emission-factors).
 
 **Link back to ActivityRow.** `ActivityRow.emission_factor_ref` is a `ForeignKey(EmissionFactor, on_delete=PROTECT)`. I used PROTECT so an `EmissionFactor` row cannot be deleted while any `ActivityRow` references it — preserving the calculation chain. I store the numeric value directly in `ActivityRow.emission_factor` (DecimalField) for fast reads without a join.
 
@@ -424,10 +413,10 @@ ActivityRow.co2e_kg                   ← emission estimate in dashboard
 ├── ActivityRow.emission_factor       ← numeric value used (fast read)
 │
 ├── ActivityRow.emission_factor_ref   ← FK → EmissionFactor (PROTECT)
-│     ├── source          ("DEFRA")
+│     ├── source          ("UK GHG conversion factors 2023")
 │     ├── year            (2023)
 │     ├── factor_key      ("diesel_litres")
-│     ├── value           (2.680000)
+│     ├── value           (2.512060)
 │     └── effective_from  (2023-01-01)
 │
 ├── ActivityRow.raw_upload_id         ← FK → RawUpload (PROTECT)
@@ -527,30 +516,11 @@ I put unit normalisation, scope assignment, emission factor application, and bil
 The risk is that normalisation logic is duplicated across parsers, and we cannot re-run normalisation without re-uploading the file.
 The fix is to extract these steps into a separate normalisation pipeline — this requires a moderate refactor to separate pure-function transforms from the persistence layer.
 
-### 3. Hardcoded Emission Factors in Parsers
+### 3. One Year of Emission Factors
 
-I left emission factors hardcoded as module-level constants in the parsers because the `EmissionFactor` database schema was only just introduced.
-The risk is that parsers are not yet using versioned, client-specific factors, meaning calculations lack full auditability.
-The fix is to wire the parsers to query the `EmissionFactor` table and populate `emission_factor_ref` — this is a low-effort change but requires updating all parser tests.
-
-The `EmissionFactor` model now exists (see §4) and 10 global factors are seeded on `GET /api/setup/`. The `ActivityRow.emission_factor_ref` FK links each row to the versioned factor used.
-
-However, the parsers (`sap_parser.py`, `utility_parser.py`, `travel_parser.py`) still use hardcoded module-level constants for the actual calculation. They do not yet query the `EmissionFactor` table or populate `emission_factor_ref`. The database schema is ready; the parser wiring is the remaining step. See `TRADEOFFS.md` for details.
-
-**Constants still in use by parsers:**
-
-| Parser | Constant | Value |
-|--------|----------|-------|
-| SAP | `DIESEL_LITRES` | 2.68 kgCO2e/litre |
-| SAP | `PETROL_LITRES` | 2.31 kgCO2e/litre |
-| SAP | `LPG_KG` | 1.51 kgCO2e/kg |
-| Utility | `INDIA_GRID_KWH` | 0.716 kgCO2e/kWh |
-| Travel | `FLIGHT_ECONOMY_KM` | 0.133 kgCO2e/km |
-| Travel | `FLIGHT_BUSINESS_KM` | 0.295 kgCO2e/km |
-| Travel | `FLIGHT_FIRST_KM` | 0.430 kgCO2e/km |
-| Travel | `HOTEL_NIGHT` | 31.0 kgCO2e/night |
-| Travel | `TAXI_KM` | 0.149 kgCO2e/km |
-| Travel | `RAIL_KM` | 0.041 kgCO2e/km |
+All factors are from 2023, and the parsers use them for every activity date.
+The risk is that a report for 2025 uses factors of the wrong year.
+The fix is to store the sheets of the other years as well and to choose the factor by activity date. `effective_from` and `effective_to` are there for that.
 
 ### 4. Plant Code Lookup
 

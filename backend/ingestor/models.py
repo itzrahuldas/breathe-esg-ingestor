@@ -117,6 +117,8 @@ class EmissionFactor(models.Model):
         help_text="Null = global default. Set = client-specific override."
     )
     source = models.CharField(max_length=50)
+    source_url = models.URLField(blank=True)
+    source_row = models.CharField(max_length=200, blank=True, help_text="Where to find the value in the source.")
     year = models.IntegerField()
     factor_key = models.CharField(max_length=100)
     value = models.DecimalField(max_digits=10, decimal_places=6)
@@ -192,7 +194,7 @@ class ActivityRow(models.Model):
 
     # Emission estimate (rule-based, pre-computed)
     emission_factor = models.DecimalField(
-        max_digits=10, decimal_places=4, null=True, blank=True
+        max_digits=10, decimal_places=6, null=True, blank=True
     )
     emission_factor_ref = models.ForeignKey(
         "EmissionFactor",

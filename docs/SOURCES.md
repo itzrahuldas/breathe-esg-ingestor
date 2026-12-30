@@ -52,11 +52,11 @@ If the code is not found in the reference table for that client, `is_flagged=Tru
 `flag_reason` records:
 `"Plant code '<code>' not found in reference table for client '<slug>'."`
 
-*Emission factor assignment (`_estimate_emission_factor()`):*
-- Unit `litres` + description contains "petrol" → `PETROL_LITRES = 2.31` kgCO2e/litre
-- Unit `litres` + description contains "diesel" → `DIESEL_LITRES = 2.68` kgCO2e/litre
-- Unit `litres` + `FUL-` prefix or other fuel keyword → `DIESEL_LITRES = 2.68` (conservative default)
-- Unit `kg` + description contains "lpg" → `LPG_KG = 1.51` kgCO2e/kg
+*Emission factor assignment (`_factor_key()`):*
+- Unit `litres` + description contains "petrol" → `petrol_litres`
+- Unit `litres` + description contains "diesel" → `diesel_litres`
+- Unit `litres` + `FUL-` prefix or other fuel keyword → `diesel_litres` (conservative default)
+- Unit `kg` + description contains "lpg" → `lpg_kg`
 - All other combinations → `None` (no fabricated number)
 
 *Flag conditions in `parse_sap_file()`:*
@@ -85,7 +85,7 @@ If the code is not found in the reference table for that client, `is_flagged=Tru
 2. **Material number to fuel type mapping is rule-based** (`FUL-` prefix and description
    keywords). Real SAP configs use client-specific material groups (e.g. `ZMTL-DIESEL-IND`).
    The prefix rule will miss or misclassify some real materials.
-3. **Natural gas (M3) has no emission factor assigned** — `_estimate_emission_factor()`
+3. **Natural gas (M3) has no emission factor assigned** — `_factor_key()`
    returns `None` for M3 units. A real deployment needs a kgCO2e/m3 factor per gas type.
 4. **Currency conversion not handled** — WRBTR is not a column in our parser. Multi-currency
    clients need FX rates if cost data is required.
@@ -150,9 +150,11 @@ when the billing window spans more than one month.
 5. Unknown unit code (not `KWH` or `MWH`)
 
 **CEA emission factor:**
-`INDIA_GRID_KWH = 0.716` kgCO2e/kWh
-Source: Central Electricity Authority (CEA), CO2 Baseline Database for the Indian Power
-Sector, Version 18, 2023. This is the location-based grid emission factor for India.
+`india_grid_kwh`, 0.716 kg CO2/kWh
+Source: Central Electricity Authority (CEA),
+[CO2 Baseline Database for the Indian Power Sector, User Guide Version 19.0](https://cea.nic.in/api/cdm-report-version/view-pdf/en/74),
+December 2023, table S-2, for the financial year 2022-23. It counts CO2 only, not the other
+greenhouse gases, and it is applied to every meter, so a site outside India would need its own factor.
 
 **What my sample data (`sample_utility.csv`) looks like and why:**
 
@@ -173,7 +175,7 @@ Sector, Version 18, 2023. This is the location-based grid emission factor for In
 2. Some utilities only provide PDF bills. Portal CSV is not universally available.
 3. `amount` and `currency` columns are read but not used in any calculation. Multi-currency
    clients cannot use cost data without FX rates.
-4. The emission factor `INDIA_GRID_KWH = 0.716` is a national average. Some clients may
+4. The emission factor `india_grid_kwh` is a national average. Some clients may
    require state-specific or time-of-use grid factors.
 
 ---
@@ -219,20 +221,23 @@ management platform. Used by most Fortune 500 companies for booking and expense 
 
 | `cabin_class` value | Factor applied |
 |---------------------|----------------|
-| `ECONOMY` | `FLIGHT_ECONOMY_KM = 0.133` kgCO2e/km |
-| `ECONOMY PLUS` | `FLIGHT_ECONOMY_KM = 0.133` (treated as economy) |
-| `PREMIUM` | `FLIGHT_BUSINESS_KM = 0.295` (treated as business) |
-| `BUSINESS` | `FLIGHT_BUSINESS_KM = 0.295` kgCO2e/km |
-| `FIRST` | `FLIGHT_FIRST_KM = 0.430` kgCO2e/km |
+| `ECONOMY`, `ECONOMY PLUS` | Economy class |
+| `PREMIUM` | Premium economy class |
+| `BUSINESS` | Business class |
+| `FIRST` | First class |
+
+The UK sheet has separate factors for flights to and from the UK and for all other international
+flights. A route with a UK airport (`LHR`) uses "Long-haul, to/from UK", every other route uses
+"International, to/from non-UK". The sheet has no factor for a domestic flight in another country, so
+Mumbai to Delhi uses the non-UK factor too.
 
 *Ground transport modes handled:*
 
 | `transport_mode` value | Factor applied |
 |------------------------|----------------|
-| `TAXI` | `TAXI_KM = 0.149` kgCO2e/km |
-| `CAR` | `TAXI_KM = 0.149` (same as taxi) |
-| `RAIL` | `RAIL_KM = 0.041` kgCO2e/km |
-| `TRAIN` | `RAIL_KM = 0.041` (same as rail) |
+| `TAXI` | `taxi_km`, per passenger. The sheet's factor per vehicle is higher (0.20806) |
+| `CAR` | `car_km` |
+| `RAIL`, `TRAIN` | `rail_km`, the UK national rail average, used here for Indian trains too |
 
 *Return trips:*
 Detected by `is_return_trip(return_date_val)` — returns `True` when `return_date`
@@ -245,22 +250,9 @@ outbound+return journey.
 coordinates. Returns great-circle distance (Earth radius = 6371 km). If either IATA
 code is absent from `AIRPORT_COORDS`, raises `ValueError` and the row is flagged.
 
-**Emission factors used (all DEFRA 2023, with RFI applied to flights):**
-
-| Factor | Value | Unit | Source |
-|--------|-------|------|--------|
-| `FLIGHT_ECONOMY_KM` | 0.133 | kgCO2e/km | DEFRA 2023 (includes RFI uplift) |
-| `FLIGHT_BUSINESS_KM` | 0.295 | kgCO2e/km | DEFRA 2023 |
-| `FLIGHT_FIRST_KM` | 0.430 | kgCO2e/km | DEFRA 2023 |
-| `HOTEL_NIGHT` | 31.0 | kgCO2e/night | DEFRA 2023 |
-| `TAXI_KM` | 0.149 | kgCO2e/km | DEFRA 2023 |
-| `RAIL_KM` | 0.041 | kgCO2e/km | DEFRA 2023 |
-
-**What RFI (Radiative Forcing Index) means:**
-Flights emit CO2 at altitude which has a warming effect 2-3× stronger than ground-level
-emissions due to contrails and cirrus cloud formation. DEFRA's flight factors already
-include an RFI uplift factor. This is why `FLIGHT_ECONOMY_KM` (0.133) is comparable to
-`TAXI_KM` (0.149) per km even though planes carry more passengers per litre of fuel.
+**Radiative forcing (RF):** planes warm the climate by more than their CO2, for example through
+contrails. The UK sheet lists every flight factor with and without this effect. This project uses the
+values "with RF".
 
 **What my sample data (`sample_travel.csv`) looks like and why:**
 
@@ -285,7 +277,53 @@ No row tests an unknown IATA code — unknown-IATA flagging is covered in `test_
    longer due to air traffic control routing and wind avoidance.
 3. Some Concur exports split return trips as **two separate booking rows** rather than one
    row with a `return_date`. The parser handles only the single-row-with-return_date format.
-4. The `hotel_night` factor (31.0 kgCO2e/night) is a global average. Actual hotel
-   emissions vary significantly by country, star rating, and property.
+4. Hotel factors are country averages for the cities in `_HOTEL_FACTORS`. A stay in any other
+   city is flagged and gets no estimate.
 5. Ground transport `amount` and `currency` columns are read but not used. Cost-per-km
    analysis is not possible without FX conversion.
+
+---
+
+## Emission factors
+
+All factors are in `backend/ingestor/factors.py`. The UK values come from the government's
+[conversion factors 2023](https://www.gov.uk/government/publications/greenhouse-gas-reporting-conversion-factors-2023)
+(Open Government Licence v3.0), rounded to five decimals. This command compares every one of them with the
+official file:
+
+```bash
+cd backend
+python scripts/check_factors.py
+```
+
+| Key | kg CO2e | per | Row in the source | Before December 2026 |
+|---|---:|---|---|---:|
+| `diesel_litres` | 2.51206 | litre | Fuels, Diesel (average biofuel blend), litres | 2.68 |
+| `petrol_litres` | 2.09747 | litre | Fuels, Petrol (average biofuel blend), litres | 2.31 |
+| `lpg_kg` | 2.93936 | kg | Fuels, LPG, tonnes (divided by 1,000) | 1.51 |
+| `india_grid_kwh` | 0.716 | kWh | Table S-2, average for FY 2022-23 (CO2 only) | 0.716 |
+| `flight_uk_long_haul_economy_km` | 0.20011 | passenger.km | Business travel- air, Long-haul, to/from UK, Economy class, with RF | 0.133 |
+| `flight_uk_long_haul_premium_km` | 0.32016 | passenger.km | Business travel- air, Long-haul, to/from UK, Premium economy class, with RF | 0.295 |
+| `flight_uk_long_haul_business_km` | 0.58029 | passenger.km | Business travel- air, Long-haul, to/from UK, Business class, with RF | 0.295 |
+| `flight_uk_long_haul_first_km` | 0.80040 | passenger.km | Business travel- air, Long-haul, to/from UK, First class, with RF | 0.430 |
+| `flight_non_uk_economy_km` | 0.13464 | passenger.km | Business travel- air, International, to/from non-UK, Economy class, with RF | 0.133 |
+| `flight_non_uk_premium_km` | 0.21542 | passenger.km | Business travel- air, International, to/from non-UK, Premium economy class, with RF | 0.295 |
+| `flight_non_uk_business_km` | 0.39044 | passenger.km | Business travel- air, International, to/from non-UK, Business class, with RF | 0.295 |
+| `flight_non_uk_first_km` | 0.53854 | passenger.km | Business travel- air, International, to/from non-UK, First class, with RF | 0.430 |
+| `hotel_india_night` | 58.9 | night | Hotel stay, India, room per night | 31.0 |
+| `hotel_london_night` | 11.5 | night | Hotel stay, UK (London), room per night | 31.0 |
+| `hotel_singapore_night` | 24.5 | night | Hotel stay, Singapore, room per night | 31.0 |
+| `hotel_uae_night` | 63.8 | night | Hotel stay, United Arab Emirates, room per night | 31.0 |
+| `hotel_usa_night` | 16.1 | night | Hotel stay, United States, room per night | 31.0 |
+| `taxi_km` | 0.14861 | passenger.km | Business travel- land, Regular taxi, passenger.km | 0.149 |
+| `car_km` | 0.16664 | km | Business travel- land, Average car, unknown fuel, km | 0.149 |
+| `rail_km` | 0.03546 | passenger.km | Business travel- land, National rail, passenger.km | 0.041 |
+
+**What was wrong.** The old values were labelled "DEFRA 2023", but only the ones for economy flights
+outside the UK and for taxis were close to the 2023 sheet. LPG used a number close to the factor per litre
+(1.56) for kilograms, one hotel factor was used for every country, and flights to the UK used the wrong route.
+
+**What to keep in mind**
+- The sample data is from 2023 to 2025, but only the 2023 factors are stored. A real report uses the
+  factors of the year of the activity.
+- Diesel and petrol are the UK averages with biofuel. Pure mineral diesel would be 2.65937 per litre.

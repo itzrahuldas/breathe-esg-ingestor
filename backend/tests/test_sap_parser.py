@@ -29,16 +29,18 @@ from decimal import Decimal
 import pytest
 from django.test import TestCase
 
+from ingestor.factors import FACTORS
 from ingestor.models import ActivityRow, AuditLog, Client, PlantCode, RawUpload
 from ingestor.parsers.sap_parser import (
-    DIESEL_LITRES,
-    PETROL_LITRES,
     assign_scope_from_sap,
     normalize_sap_headers,
     normalize_sap_unit,
     parse_sap_date,
     parse_sap_file,
 )
+
+DIESEL_LITRES = float(FACTORS["diesel_litres"].value)
+PETROL_LITRES = float(FACTORS["petrol_litres"].value)
 
 
 # ===========================================================================
