@@ -28,7 +28,8 @@ SHEET_URL = (
 
 def read_sheet(source: str) -> dict[str, dict]:
     data = Path(source).read_bytes() if Path(source).exists() else urllib.request.urlopen(source, timeout=60).read()
-    rows = CalamineWorkbook.from_filelike(io.BytesIO(data)).get_sheet_by_name("Factors by Category", load_merged_cells=False).to_python()
+    book = CalamineWorkbook.from_filelike(io.BytesIO(data))
+    rows = book.get_sheet_by_name("Factors by Category", load_merged_cells=False).to_python()
     header = next(index for index, row in enumerate(rows) if "ID" in row)
     return {row[0]: dict(zip(rows[header], row, strict=True)) for row in rows[header + 1 :]}
 

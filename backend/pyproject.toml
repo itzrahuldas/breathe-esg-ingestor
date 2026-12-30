@@ -1,0 +1,7 @@
+[tool.ruff]
+line-length = 125
+extend-exclude = ["ingestor/migrations"]
+
+[tool.ruff.lint]
+select = ["E", "F", "B", "UP"]
+ignore = ["B023"]  # the small helpers inside the parser loops are only used within the same pass

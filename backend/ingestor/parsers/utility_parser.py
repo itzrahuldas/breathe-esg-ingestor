@@ -163,18 +163,9 @@ def split_billing_period(
     Within a month-boundary split, the last day of each month segment is the
     last calendar day of that month (or ``bill_to`` for the final segment).
 
-    Example (from spec)
-    -------------------
-    ``bill_from=2024-01-18``, ``bill_to=2024-02-21``
-
-    * Total days = 35
-    * Jan slice : 18 Jan → 31 Jan = 14 days  (13 remaining days + start day)
-    * Feb slice : 01 Feb → 21 Feb = 21 days
-
-    Wait — spec says Jan share = 13/35 (days 18–30, i.e. 13 "remaining" days
-    after start day) and Feb share = 22/35.  We follow the spec exactly:
-    ``remaining_in_month = days from bill_from to end-of-month EXCLUSIVE of
-    bill_from``, so Jan = 31 − 18 = 13 days and Feb = 21 days.
+    The first day of the period is not counted in the first month, and the last month gets the
+    remaining days. For ``2024-01-18`` to ``2024-02-21`` (35 days) January gets 13/35 and
+    February 22/35.
 
     Parameters
     ----------
@@ -231,23 +222,8 @@ def split_billing_period(
         # Advance to first day of next month
         cursor = month_end + timedelta(days=1)
 
-    # Count days per segment using the spec's convention:
-    # days in segment = (segment_end - segment_start).days
-    # (i.e. number of "remaining" days, not counting segment_start itself)
-    # For the first segment: bill_from=18 Jan, end=31 Jan → 31-18 = 13 days
-    # For the last segment: start=01 Feb, bill_to=21 Feb → 21-01 = 20... 
-    # but spec says 22/35. Let's be precise: spec says total=35, Jan=13, Feb=22.
-    # 13+22=35 → total = (bill_to - bill_from).days = (Feb21-Jan18).days = 34? No.
-    # Feb21 - Jan18 = 34 calendar days, but spec says 35 total days.
-    # So total_days = (bill_to - bill_from).days + 1 = 35 ✓
-    # Jan days = 31 - 18 = 13 ✓ (end_of_jan - bill_from).days
-    # Feb days = (bill_to - feb_start).days + 1 = (21-1).days+1 = 21 → but spec says 22
-    # Spec: Jan=13/35, Feb=22/35. 13+22=35=total. So Feb = 35-13 = 22.
-    # Pattern: first segment days = (month_end - seg_start).days
-    #           last  segment days = total_days - sum(previous)
-    # Simpler: allocate all segments as (seg_end - seg_start).days,
-    #          then last segment gets the remainder to ensure they sum to total.
-
+    # The first day of a segment is not counted. The last segment gets the remaining days,
+    # so that the shares add up to the whole period.
     total_days = (bill_to - bill_from).days + 1
     day_counts: list[int] = []
 
@@ -258,7 +234,7 @@ def split_billing_period(
         else:
             day_counts.append((seg_end - seg_start).days)
 
-    for (seg_start, seg_end), days in zip(segments, day_counts):
+    for (seg_start, seg_end), days in zip(segments, day_counts, strict=True):
         share = days / total_days
         slices.append(
             {
@@ -340,7 +316,6 @@ def parse_utility_file(file_obj: IO[str], client_id: int, user_id: int) -> list[
         site_name = _s("site_name")
         read_type = _s("read_type").upper()
         raw_unit = _s("unit")
-        raw_amount = _s("amount")
 
         # ------------------------------------------------------------------ a  Dates
         date_flag: str = ""

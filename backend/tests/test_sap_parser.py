@@ -22,7 +22,6 @@ Coverage:
 """
 
 import io
-import textwrap
 from datetime import date
 from decimal import Decimal
 
