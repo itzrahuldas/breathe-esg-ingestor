@@ -8,6 +8,7 @@ import pytest
 from django.contrib.auth import get_user_model
 from django.core.cache import cache
 from django.core.management import call_command
+from django.db import DatabaseError, connection
 from django.urls import get_resolver
 from django.utils import timezone
 from knox.models import AuthToken
@@ -120,6 +121,30 @@ def test_a_malformed_login_is_a_client_error(body):
     assert APIClient().post("/api/login/", body, format="json").status_code == 400
 
 
+def test_the_username_limit_ignores_upper_case():
+    codes = [APIClient().post("/api/login/", {"username": name, "password": "x"}).status_code for name in ["ana", "ANA"] * 6]
+    assert codes.count(429) == 2
+
+
+def test_demo_logins_are_limited_for_everyone_together():
+    """A limit per address could be avoided with a different X-Forwarded-For header each time."""
+    call_command("seed_mock_data", stdout=io.StringIO())
+    codes = [APIClient().post("/api/demo-login/", HTTP_X_FORWARDED_FOR=f"10.0.0.{n}").status_code for n in range(61)]
+    assert codes == [200] * 60 + [429]
+
+
+def test_a_new_token_ends_after_ten_hours(acme):
+    token = AuthToken.objects.create(member("ana", acme, can_edit=True))[0]
+    assert timedelta(hours=9, minutes=59) < token.expiry - timezone.now() <= timedelta(hours=10)
+
+
+@pytest.mark.parametrize(
+    ("origin", "allowed"), [("https://breathe-esg-ingestor.vercel.app", True), ("https://example.org", False)]
+)
+def test_only_the_frontend_may_call_the_api_from_a_browser(origin, allowed):
+    assert APIClient().get("/", HTTP_ORIGIN=origin).has_header("Access-Control-Allow-Origin") is allowed
+
+
 def test_an_expired_token_is_refused(acme):
     user = member("ana", acme, can_edit=True)
     api = signed_in(user)
@@ -186,8 +211,15 @@ def test_lists_and_totals_show_only_the_own_client(analyst, acme, other):
     assert analyst.get("/api/audit-log/").json()["count"] == 0
 
 
-def test_asking_for_another_or_an_unknown_client_is_an_error(analyst, other):
-    for client_id in (other.pk, 99999, "abc"):
+def test_a_client_id_is_checked_wherever_it_is(analyst, acme, other):
+    row = add_row(acme)
+    assert analyst.get(f"/api/rows/?client_id={other.pk}&client_id={acme.pk}").status_code == 403
+    body = {"row_ids": [row.pk], "client_id": other.pk}
+    assert analyst.post("/api/rows/bulk-approve/", body, format="json").status_code == 403
+
+
+def test_asking_for_another_or_an_unknown_client_is_an_error(analyst, acme, other):
+    for client_id in (other.pk, 99999, "abc", f"{acme.pk}0"):
         for path in ("rows", "summary", "audit-log"):
             assert analyst.get(f"/api/{path}/", {"client_id": client_id}).status_code == 403
         assert upload(analyst, client_id=client_id).status_code == 403
@@ -221,12 +253,14 @@ def old_analyst():
 
 @pytest.mark.parametrize("command", ["load_sample_data", "seed_mock_data"])
 def test_the_published_password_stops_working(old_analyst, command):
+    AuthToken.objects.create(old_analyst)
     call_command(command, stdout=io.StringIO())
     call_command(command, stdout=io.StringIO())
     old_analyst.refresh_from_db()
     assert not old_analyst.has_usable_password()
     assert not old_analyst.is_superuser and not old_analyst.is_staff
     assert old_analyst.membership.can_edit
+    assert not AuthToken.objects.filter(user=old_analyst).exists()
 
 
 def test_the_published_password_stops_working_on_a_server_that_already_has_data(old_analyst):
@@ -244,14 +278,52 @@ def test_the_analyst_password_comes_from_the_environment(monkeypatch):
     assert PASSWORD not in output.getvalue()
 
 
+def test_the_published_password_is_refused_as_a_new_one(monkeypatch):
+    monkeypatch.setenv("ANALYST_PASSWORD", "demo1234")
+    call_command("seed_mock_data", stdout=io.StringIO())
+    assert not get_user_model().objects.get(username="analyst").has_usable_password()
+
+
+def test_a_password_set_by_hand_survives_a_restart():
+    call_command("seed_mock_data", stdout=io.StringIO())
+    analyst = get_user_model().objects.get(username="analyst")
+    analyst.set_password(PASSWORD)
+    analyst.save()
+    call_command("seed_mock_data", stdout=io.StringIO())
+    analyst.refresh_from_db()
+    assert analyst.check_password(PASSWORD)
+
+
+def test_a_new_password_from_the_environment_ends_old_sessions(monkeypatch):
+    monkeypatch.setenv("ANALYST_PASSWORD", PASSWORD)
+    call_command("seed_mock_data", stdout=io.StringIO())
+    api = signed_in(get_user_model().objects.get(username="analyst"))
+    call_command("seed_mock_data", stdout=io.StringIO())
+    assert api.get("/api/me/").status_code == 200
+    monkeypatch.setenv("ANALYST_PASSWORD", "another password")
+    call_command("seed_mock_data", stdout=io.StringIO())
+    assert api.get("/api/me/").status_code == 401
+
+
+def test_demo_data_from_before_the_factor_fix_is_loaded_again():
+    call_command("seed_mock_data", stdout=io.StringIO())
+    ActivityRow.objects.update(emission_factor_ref=None)
+    call_command("seed_mock_data", stdout=io.StringIO())
+    assert ActivityRow.objects.count() == 60
+    assert not ActivityRow.objects.filter(co2e_kg__isnull=False, emission_factor_ref=None).exists()
+
+
 @pytest.mark.parametrize("command", ["load_sample_data", "seed_mock_data"])
 def test_reset_reloads_the_sample_client_and_leaves_others_alone(command, other):
     call_command(command, stdout=io.StringIO())
     before = set(ActivityRow.objects.exclude(client=other).values_list("pk", flat=True))
+    colleague = member("carl", Client.objects.exclude(pk=other.pk).get(), can_edit=True)
     call_command(command, "--reset", stdout=io.StringIO())
     after = set(ActivityRow.objects.exclude(client=other).values_list("pk", flat=True))
     assert len(after) == len(before) and not after & before
     assert ActivityRow.objects.filter(client=other).count() == 1
+    colleague.refresh_from_db()
+    assert colleague.membership.client.activity_rows.count() == len(after)
 
 
 # --- Other behaviour --------------------------------------------------------------------------------------
@@ -261,6 +333,15 @@ def test_the_health_check_shows_no_details():
     response = APIClient().get("/")
     assert response.status_code == 200
     assert response.json() == {"status": "ok"}
+
+
+def test_the_health_check_notices_a_dead_database(monkeypatch):
+    def fail(*args, **kwargs):
+        raise DatabaseError("password=secret")
+
+    monkeypatch.setattr(connection, "cursor", fail)
+    response = APIClient().get("/")
+    assert response.status_code == 503 and "secret" not in response.content.decode()
 
 
 def test_a_failed_upload_leaves_no_rows(analyst, monkeypatch):

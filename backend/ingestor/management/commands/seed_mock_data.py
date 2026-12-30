@@ -38,7 +38,7 @@ from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
 from django.utils import timezone
 
-from ingestor.accounts import delete_client, ensure_accounts
+from ingestor.accounts import delete_data, ensure_accounts
 from ingestor.models import ActivityRow, AuditLog, Client, PlantCode
 from ingestor.parsers.sap_parser import parse_sap_file
 from ingestor.parsers.utility_parser import parse_utility_file
@@ -70,8 +70,8 @@ class Command(BaseCommand):
             "--reset",
             action="store_true",
             help=(
-                "Delete the demo client with all its rows before loading. "
-                "Other clients are kept."
+                "Delete the demo client's data before loading. "
+                "Its users and all other clients stay."
             ),
         )
 
@@ -79,13 +79,16 @@ class Command(BaseCommand):
 
     def handle(self, *args, **options):
         client = Client.objects.filter(slug=CLIENT_SLUG).first()
-        if client and not options["reset"]:
+        # Demo rows from before December 2026 have wrong estimates and no link to a factor.
+        outdated = client and client.activity_rows.filter(co2e_kg__isnull=False, emission_factor_ref=None).exists()
+        if client and not options["reset"] and not outdated:
             ensure_accounts(client)
             self.stdout.write("Demo data already exists. Skipping seed.")
             return
 
         with transaction.atomic():
-            delete_client(CLIENT_SLUG)
+            if client:
+                delete_data(client)
             client = self._create_client()
             user   = ensure_accounts(client)
             self._create_plant_codes(client)

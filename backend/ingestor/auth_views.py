@@ -7,7 +7,7 @@ from rest_framework import status
 from rest_framework.permissions import AllowAny
 from rest_framework.request import Request
 from rest_framework.response import Response
-from rest_framework.throttling import AnonRateThrottle, SimpleRateThrottle
+from rest_framework.throttling import SimpleRateThrottle
 from rest_framework.views import APIView
 
 from .accounts import DEMO
@@ -25,8 +25,13 @@ class LoginThrottle(SimpleRateThrottle):
         return f"login:{username.encode().hex()}"
 
 
-class DemoLoginThrottle(AnonRateThrottle):
+class DemoLoginThrottle(SimpleRateThrottle):
+    """One limit for all visitors together, for the same reason."""
+
     scope = "demo-login"
+
+    def get_cache_key(self, request, view) -> str:
+        return "demo-login"
 
 
 def _account(user) -> dict:

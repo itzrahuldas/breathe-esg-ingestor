@@ -24,11 +24,14 @@ class ClientMember(BasePermission):
 def client_of(request: Request) -> Client:
     """The client of the logged-in user.
 
-    A request may still carry a client_id. Any other value than the user's own client is refused, with
-    the same answer whether that client exists or not.
+    A request may still carry a client_id, in the address or in the body. Any other value than the user's
+    own client is refused, with the same answer whether that client exists or not.
     """
     client = request.user.membership.client
-    for source in (request.query_params, request.POST):
-        if source.get("client_id") not in (None, "", str(client.pk)):
-            raise PermissionDenied("You have no access to this client.")
+    asked_for = request.query_params.getlist("client_id")
+    if isinstance(request.data, dict):  # form data or a JSON object
+        getlist = getattr(request.data, "getlist", None)
+        asked_for += getlist("client_id") if getlist else [request.data.get("client_id")]
+    if any(str(value) != str(client.pk) for value in asked_for if value not in (None, "")):
+        raise PermissionDenied("You have no access to this client.")
     return client

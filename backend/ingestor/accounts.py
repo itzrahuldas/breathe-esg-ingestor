@@ -1,10 +1,13 @@
-"""The accounts of the sample data, and the reset that both seed commands share."""
+"""The accounts of the sample data, and the reset that both seed commands share.
+
+Both commands use the same two accounts, so the accounts belong to the client that was seeded last.
+"""
 
 from decouple import config
 from django.contrib.auth import get_user_model
 from knox.models import AuthToken
 
-from .models import ActivityRow, AuditLog, Client, Membership, RawUpload
+from .models import ActivityRow, AuditLog, Client, Membership, PlantCode, RawUpload
 
 ANALYST, DEMO = "analyst", "demo"
 PUBLISHED_PASSWORD = "demo1234"  # earlier versions gave it to the analyst and printed it in the README
@@ -13,13 +16,13 @@ PUBLISHED_PASSWORD = "demo1234"  # earlier versions gave it to the analyst and p
 def ensure_accounts(client: Client):
     """Create or update the two accounts of the sample client. Returns the analyst.
 
-    analyst  may change data. The password comes from ANALYST_PASSWORD. Without it, nobody can log in
-             as analyst until someone sets one: python manage.py changepassword analyst
+    analyst  may change data. If ANALYST_PASSWORD is set, it is the password, also after a restart.
+             Without it, a password set with "python manage.py changepassword analyst" stays.
     demo     may only look around. It has no password, POST /api/demo-login/ opens it.
     """
     analyst = _account(ANALYST, client, can_edit=True)
     password = config("ANALYST_PASSWORD", default="")
-    if password:
+    if password and password != PUBLISHED_PASSWORD:
         if not analyst.check_password(password):
             analyst.set_password(password)
             AuthToken.objects.filter(user=analyst).delete()
@@ -41,8 +44,7 @@ def _account(username: str, client: Client, can_edit: bool):
     return user
 
 
-def delete_client(slug: str) -> None:
-    """Delete one client with all its data. Other clients are not touched."""
-    for model in (AuditLog, ActivityRow, RawUpload):  # in this order, because each refers to the next
-        model.objects.filter(client__slug=slug).delete()
-    Client.objects.filter(slug=slug).delete()
+def delete_data(client: Client) -> None:
+    """Delete the data of one client. The client, its users and all other clients stay."""
+    for model in (AuditLog, ActivityRow, RawUpload, PlantCode):  # in this order, because of the references
+        model.objects.filter(client=client).delete()

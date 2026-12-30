@@ -34,7 +34,7 @@ from pathlib import Path
 from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
 
-from ingestor.accounts import delete_client, ensure_accounts
+from ingestor.accounts import delete_data, ensure_accounts
 from ingestor.models import ActivityRow, Client, PlantCode
 from ingestor.parsers.sap_parser import parse_sap_file
 from ingestor.parsers.utility_parser import parse_utility_file
@@ -65,8 +65,8 @@ class Command(BaseCommand):
             "--reset",
             action="store_true",
             help=(
-                "Delete the sample client with all its rows before loading. "
-                "Other clients are kept."
+                "Delete the sample client's data before loading. "
+                "Its users and all other clients stay."
             ),
         )
 
@@ -85,7 +85,8 @@ class Command(BaseCommand):
             return
 
         with transaction.atomic():
-            delete_client("acme-corp-ltd")
+            if client:
+                delete_data(client)
             client  = self._create_client()
             user    = ensure_accounts(client)
             self._create_plant_codes(client)

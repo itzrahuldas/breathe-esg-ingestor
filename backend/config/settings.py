@@ -5,7 +5,7 @@ Environment variables (set via .env locally, Render dashboard in production):
   DJANGO_SECRET_KEY   — any long random text (without it, a new key is made at every start)
   DATABASE_URL        — Render PostgreSQL URL  (falls back to SQLite for dev/test)
   DEBUG               — 'True' locally, 'False' in production
-  ALLOWED_HOSTS       — space-separated list (default: * for prototype)
+  ALLOWED_HOSTS       — comma-separated list (default: * for prototype)
   CORS_ALLOWED_ORIGINS — comma-separated addresses of the frontend
   ANALYST_PASSWORD    — password of the account that may change the sample data
 """
@@ -88,7 +88,7 @@ REST_FRAMEWORK = {
     "DEFAULT_RENDERER_CLASSES": _drf_renderers,
     "DEFAULT_AUTHENTICATION_CLASSES": ["knox.auth.TokenAuthentication"],
     "DEFAULT_PERMISSION_CLASSES": ["ingestor.access.ClientMember"],
-    "DEFAULT_THROTTLE_RATES": {"login": "10/min", "demo-login": "30/min"},
+    "DEFAULT_THROTTLE_RATES": {"login": "10/min", "demo-login": "60/min"},
     "DEFAULT_PAGINATION_CLASS": "rest_framework.pagination.PageNumberPagination",
     "PAGE_SIZE": 50,
 }
