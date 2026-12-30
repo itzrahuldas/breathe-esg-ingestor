@@ -56,9 +56,13 @@ function ScopeBadge({ scope }) {
   return <span className={`badge scope-${scope}`}>Scope {scope}</span>;
 }
 
+const PAGE_SIZE = 50; // set by the server
+
 export default function Review({ canEdit }) {
   const [rows, setRows] = useState([]);
   const [count, setCount] = useState(0);
+  const [page, setPage] = useState(1);
+  const pages = Math.max(1, Math.ceil(count / PAGE_SIZE));
   const [loading, setLoading] = useState(false);
   const [rejectModal, setRejectModal] = useState(null); // rowId
 
@@ -70,7 +74,7 @@ export default function Review({ canEdit }) {
   const fetchRows = useCallback(async () => {
     setLoading(true);
     try {
-      const params = {};
+      const params = { page };
       if (filters.source_type) params.source_type = filters.source_type;
       if (filters.scope)       params.scope = filters.scope;
       if (filters.status)      params.status = filters.status;
@@ -85,11 +89,11 @@ export default function Review({ canEdit }) {
     } finally {
       setLoading(false);
     }
-  }, [filters]);
+  }, [filters, page]);
 
   useEffect(() => { fetchRows(); }, [fetchRows]);
 
-  const setFilter = (k, v) => setFilters(p => ({ ...p, [k]: v }));
+  const setFilter = (k, v) => { setPage(1); setFilters(p => ({ ...p, [k]: v })); };
 
   const handleApprove = async (id) => {
     try {
@@ -158,7 +162,7 @@ export default function Review({ canEdit }) {
         <span className="filter-spacer" />
         {canEdit && (
           <button className="btn btn-green" onClick={handleBulkApprove} disabled={loading}>
-            ✅ Approve All Filtered
+            ✅ Approve This Page
           </button>
         )}
       </div>
@@ -221,6 +225,14 @@ export default function Review({ canEdit }) {
               ))}
             </tbody>
           </table>
+        </div>
+      )}
+
+      {pages > 1 && (
+        <div className="pager">
+          <button className="btn btn-ghost btn-sm" disabled={loading || page === 1} onClick={() => setPage(page - 1)}>← Newer</button>
+          <span>Page {page} of {pages}</span>
+          <button className="btn btn-ghost btn-sm" disabled={loading || page === pages} onClick={() => setPage(page + 1)}>Older →</button>
         </div>
       )}
 

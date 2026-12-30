@@ -13,14 +13,17 @@ import AuditLog  from './pages/AuditLog';
 export default function App() {
   const [user, setUser] = useState(null);
   const [checking, setChecking] = useState(api.hasToken());
+  const [message, setMessage] = useState('');
 
   useEffect(() => {
-    api.setOnSignedOut(() => setUser(null));
-    if (api.hasToken()) api.me().then(setUser).catch(() => {}).finally(() => setChecking(false));
+    api.setOnSignedOut((reason) => { setMessage(reason); setUser(null); });
+    if (api.hasToken()) {
+      api.me().then(setUser).catch(e => setMessage(e.message)).finally(() => setChecking(false));
+    }
   }, []);
 
   if (checking) return <main className="login"><span className="spinner" /></main>;
-  if (!user) return <Login onLogin={setUser} />;
+  if (!user) return <Login message={message} onLogin={setUser} />;
 
   return (
     <BrowserRouter>

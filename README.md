@@ -12,15 +12,15 @@ A prototype with a Django REST API, PostgreSQL and a React frontend. The data in
 
 ## What it does
 
-1. **Reads three kinds of files.** SAP exports with German or English headers, several date formats and units; electricity bills, which it splits by month; and flights, hotels, taxis and trains.
-2. **Estimates emissions** with 20 factors: 19 from the UK government's 2023 sheet and one for the Indian power grid. Each row links to the factor it used.
-3. **Flags what looks wrong** instead of guessing: unknown plants, negative quantities, estimated meter readings, cities without a hotel factor.
-4. **Lets a person approve or reject.** Approved rows are locked. Every step goes into a log that can't be edited.
+1. **Reads three kinds of files.** SAP exports with their technical column names, in several date formats and units; electricity bills, which it splits by month; and flights, hotels, taxis and trains.
+2. **Estimates emissions** with 21 factors: 20 from the UK government's 2023 sheet and one for the Indian power grid. Each row links to the factor it used.
+3. **Flags what looks wrong** instead of guessing: unknown plants and fuels, negative quantities, estimated meter readings, unreadable dates, cities without a hotel factor.
+4. **Lets a person approve or reject.** Approved rows are locked, also when two people review at the same moment. Every step goes into a log that the app never changes.
 
 ## Who may see what
 
-- Everything except the two login addresses needs a token. Tokens end after 10 hours, and the server stores only a hash of them.
-- Each user belongs to one client. The client always comes from the login. A request that names another client gets an error, and rows of other clients can't be seen or reviewed.
+- Everything needs a token, except the two login addresses and a health check that says only "ok". Tokens end after 10 hours, and the server stores only a hash of them.
+- Each user belongs to one client. The client always comes from the login. Asking for the data of another client is an error, and rows of other clients can't be seen or reviewed.
 - The demo account can look at everything of its client and change nothing.
 
 The rules are in [`access.py`](backend/ingestor/access.py), and [`test_access.py`](backend/tests/test_access.py) tries to get around them.
@@ -106,7 +106,7 @@ CI runs the tests on SQLite and PostgreSQL, and also checks and builds the front
 | `GET` | `/api/rows/` | Rows, 50 per page, with filters |
 | `PATCH` | `/api/rows/{id}/approve/` | Approve and lock a row |
 | `PATCH` | `/api/rows/{id}/reject/` | Reject a row, with a reason |
-| `POST` | `/api/rows/bulk-approve/` | Approve several rows |
+| `POST` | `/api/rows/bulk-approve/` | Approve up to 1,000 rows |
 | `GET` | `/api/summary/` | Totals per status and scope |
 | `GET` | `/api/audit-log/` | All events, newest first |
 
@@ -121,10 +121,10 @@ Send the token as `Authorization: Token <token>`.
 | `DATABASE_URL` | backend | PostgreSQL address |
 | `DJANGO_SECRET_KEY` | backend | any long random text |
 | `CORS_ALLOWED_ORIGINS` | backend | address of the frontend |
-| `ANALYST_PASSWORD` | backend | password of the user `analyst`; without it, only the demo login works |
+| `ANALYST_PASSWORD` | backend | password of the user `analyst`, set again at every start; if it was never set, only the demo login works |
 | `VITE_API_BASE_URL` | frontend | address of the backend |
 
-To load the demo data again, run `python manage.py seed_mock_data --reset`. It deletes only the demo client.
+To load the demo data again, run `python manage.py seed_mock_data --reset`. It replaces the demo client's data. Its users and all other clients stay.
 
 ## Limits
 
@@ -132,6 +132,7 @@ To load the demo data again, run `python manage.py seed_mock_data --reset`. It d
 - Natural gas and electricity from SAP files get no estimate yet, and every electricity bill uses the Indian grid factor.
 - Flights work for ten airports, hotels for eleven cities.
 - Files are read during the request, so very large files would time out.
+- The totals include rejected rows. When a bill covers several months, each month except the last gets one day too few.
 - There is no screen to manage users, and no single sign-on.
 
 More in the docs: [data model](docs/MODEL.md), [decisions](docs/DECISIONS.md), [trade-offs](docs/TRADEOFFS.md), [sources](docs/SOURCES.md).

@@ -2,10 +2,10 @@
 import { useState } from 'react';
 import { api } from '../api';
 
-export default function Login({ onLogin }) {
+export default function Login({ message, onLogin }) {
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
-  const [error, setError] = useState('');
+  const [error, setError] = useState(message);
   const [busy, setBusy] = useState(false);
 
   const start = async (login) => {

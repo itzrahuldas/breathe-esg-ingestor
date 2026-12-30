@@ -334,3 +334,5 @@ tbody tr.row-rejected { opacity: .55; }
   .navbar { overflow-x: auto; }
   .navbar-client { display: none; }
 }
+
+.pager { display: flex; align-items: center; justify-content: center; gap: 14px; margin-top: 18px; font-size: .85rem; color: var(--text-secondary); }

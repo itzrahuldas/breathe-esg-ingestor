@@ -11,9 +11,9 @@ async function request(path, opts = {}) {
   const res = await fetch(`${BASE}${path}`, { ...opts, headers });
   const data = await res.json().catch(() => ({}));
   if (res.status === 401 && token) {
-    // The token expired or was ended elsewhere.
     sessionStorage.removeItem(TOKEN_KEY);
-    onSignedOut();
+    data.detail = 'Your session has ended. Please log in again.';
+    onSignedOut(data.detail);
   }
   if (!res.ok) throw new Error(data.error || data.detail || `HTTP ${res.status}`);
   return data;
@@ -42,7 +42,7 @@ export const api = {
   async logout() {
     await request('/api/logout/', { method: 'POST' }).catch(() => {});
     sessionStorage.removeItem(TOKEN_KEY);
-    onSignedOut();
+    onSignedOut('');
   },
 
   upload(file, sourceType) {
