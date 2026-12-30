@@ -23,6 +23,7 @@ from datetime import datetime, timezone
 from django.db import transaction
 from django.db.models import Count, Q, Sum
 from rest_framework import status
+from rest_framework.exceptions import ValidationError
 from rest_framework.pagination import PageNumberPagination
 from rest_framework.parsers import FormParser, MultiPartParser
 from rest_framework.request import Request
@@ -30,15 +31,17 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from .access import client_of
-from .models import ActivityRow, AuditLog, Client, RawUpload
+from .models import ActivityRow, AuditLog, Client
 from .parsers.sap_parser import parse_sap_file
 from .parsers.utility_parser import parse_utility_file
 from .parsers.travel_parser import parse_travel_file
 from .serializers import (
     ActivityRowSerializer,
+    AuditLogFilterSerializer,
     AuditLogSerializer,
     BulkApproveBodySerializer,
     RejectBodySerializer,
+    RowFilterSerializer,
     SummarySerializer,
 )
 
@@ -58,6 +61,23 @@ _SOURCE_TYPE_MAP = {
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
+def _checked_filters(serializer_class, request: Request) -> dict:
+    """The filters in the address. Empty ones are ignored, a bad one gets an answer that names it."""
+    filters = serializer_class(data={name: value for name, value in request.query_params.items() if value})
+    if not filters.is_valid():
+        name, problems = next(iter(filters.errors.items()))
+        raise ValidationError({"error": f"{name}: {problems[0]}"})
+    return filters.validated_data
+
+
+def _locked_rows(request: Request):
+    """Rows of the user's client. Other requests must wait until this transaction ends.
+
+    Without the lock, an approval and a rejection at the same moment would both go through.
+    """
+    return ActivityRow.objects.select_for_update().filter(client=client_of(request)).order_by("pk")
+
 
 def _now() -> datetime:
     return datetime.now(tz=timezone.utc)
@@ -115,7 +135,7 @@ class UploadView(APIView):
 
     def post(self, request: Request) -> Response:
         client = client_of(request)
-        source_type = (request.data.get("source_type") or "").strip().upper()
+        source_type = str(request.data.get("source_type", "")).strip().upper()
         uploaded_file = request.FILES.get("file")
 
         if not uploaded_file:
@@ -189,35 +209,16 @@ class RowListView(APIView):
 
         # --- Filters ---
 
-        SOURCE_FILTER_MAP = {
-            "SAP":     RawUpload.SOURCE_SAP,
-            "UTILITY": RawUpload.SOURCE_UTILITY,
-            "TRAVEL":  RawUpload.SOURCE_TRAVEL,
-        }
-        source_param = request.query_params.get("source_type")
-        if source_param:
-            mapped_source = SOURCE_FILTER_MAP.get(source_param.upper(), source_param)
-            qs = qs.filter(raw_upload__source_system=mapped_source)
-
-        scope = request.query_params.get("scope")
-        if scope:
-            qs = qs.filter(scope=scope)
-
-        row_status = request.query_params.get("status")
-        if row_status:
-            qs = qs.filter(status=row_status.upper())
-
-        is_flagged = request.query_params.get("is_flagged")
-        if is_flagged is not None:
-            qs = qs.filter(is_flagged=(is_flagged.lower() == "true"))
-
-        date_from = request.query_params.get("date_from")
-        if date_from:
-            qs = qs.filter(document_date__gte=date_from)
-
-        date_to = request.query_params.get("date_to")
-        if date_to:
-            qs = qs.filter(document_date__lte=date_to)
+        filters = _checked_filters(RowFilterSerializer, request)
+        if "source_type" in filters:
+            qs = qs.filter(raw_upload__source_system=_SOURCE_TYPE_MAP[filters["source_type"]][0])
+        for name in ("scope", "status", "is_flagged"):
+            if name in filters:
+                qs = qs.filter(**{name: filters[name]})
+        if "date_from" in filters:
+            qs = qs.filter(document_date__gte=filters["date_from"])
+        if "date_to" in filters:
+            qs = qs.filter(document_date__lte=filters["date_to"])
 
         # --- Pagination ---
         paginator = PageNumberPagination()
@@ -240,10 +241,10 @@ class ApproveRowView(APIView):
     Error 400: if row is already LOCKED or REJECTED
     """
 
+    @transaction.atomic
     def patch(self, request: Request, pk: int) -> Response:
-        try:
-            row = ActivityRow.objects.select_related("client").get(pk=pk, client=client_of(request))
-        except ActivityRow.DoesNotExist:
+        row = _locked_rows(request).filter(pk=pk).first()
+        if row is None:
             return Response(
                 {"error": f"ActivityRow {pk} not found."},
                 status=status.HTTP_404_NOT_FOUND,
@@ -255,8 +256,7 @@ class ApproveRowView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        with transaction.atomic():
-            _approve_and_lock(row, request.user.pk, row.client)
+        _approve_and_lock(row, request.user.pk, row.client)
 
         row.refresh_from_db()
         return Response(ActivityRowSerializer(row).data, status=status.HTTP_200_OK)
@@ -274,14 +274,14 @@ class RejectRowView(APIView):
     Error 400: if row is already LOCKED
     """
 
+    @transaction.atomic
     def patch(self, request: Request, pk: int) -> Response:
         body = RejectBodySerializer(data=request.data)
         if not body.is_valid():
             return Response(body.errors, status=status.HTTP_400_BAD_REQUEST)
 
-        try:
-            row = ActivityRow.objects.select_related("client").get(pk=pk, client=client_of(request))
-        except ActivityRow.DoesNotExist:
+        row = _locked_rows(request).filter(pk=pk).first()
+        if row is None:
             return Response(
                 {"error": f"ActivityRow {pk} not found."},
                 status=status.HTTP_404_NOT_FOUND,
@@ -293,25 +293,21 @@ class RejectRowView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        reason = body.validated_data["reason"]
-        before = {"status": row.status}
         actor = request.user.pk
-
-        with transaction.atomic():
-            ActivityRow.objects.filter(pk=pk).update(
-                status=ActivityRow.STATUS_REJECTED,
-                reviewed_by_id=actor,
-                reviewed_at=_now(),
-            )
-            AuditLog.objects.create(
-                client=row.client,
-                activity_row=row,
-                actor_id=actor,
-                action=AuditLog.ACTION_REJECTED,
-                detail=reason,
-                before_value=before,
-                after_value={"status": ActivityRow.STATUS_REJECTED},
-            )
+        ActivityRow.objects.filter(pk=pk).update(
+            status=ActivityRow.STATUS_REJECTED,
+            reviewed_by_id=actor,
+            reviewed_at=_now(),
+        )
+        AuditLog.objects.create(
+            client=row.client,
+            activity_row=row,
+            actor_id=actor,
+            action=AuditLog.ACTION_REJECTED,
+            detail=body.validated_data["reason"],
+            before_value={"status": row.status},
+            after_value={"status": ActivityRow.STATUS_REJECTED},
+        )
 
         row.refresh_from_db()
         return Response(ActivityRowSerializer(row).data, status=status.HTTP_200_OK)
@@ -342,8 +338,8 @@ class BulkApproveView(APIView):
         skipped = 0
 
         with transaction.atomic():
-            rows = ActivityRow.objects.select_related("client").filter(pk__in=row_ids, client=client_of(request))
-            found_ids = set(rows.values_list("pk", flat=True))
+            rows = list(_locked_rows(request).filter(pk__in=row_ids))
+            found_ids = {row.pk for row in rows}
 
             # Count IDs that weren't found, or belong to another client, as skipped
             skipped += len(set(row_ids) - found_ids)
@@ -414,9 +410,9 @@ class AuditLogView(APIView):
     def get(self, request: Request) -> Response:
         qs = AuditLog.objects.filter(client=client_of(request)).order_by("-timestamp")
 
-        row_id = request.query_params.get("row_id")
-        if row_id:
-            qs = qs.filter(activity_row_id=row_id)
+        filters = _checked_filters(AuditLogFilterSerializer, request)
+        if "row_id" in filters:
+            qs = qs.filter(activity_row_id=filters["row_id"])
 
         paginator = PageNumberPagination()
         paginator.page_size = 100

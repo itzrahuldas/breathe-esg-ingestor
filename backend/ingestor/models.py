@@ -142,6 +142,12 @@ class EmissionFactor(models.Model):
 
     class Meta:
         unique_together = [("client", "factor_key", "effective_from")]
+        constraints = [
+            # The rule above does not cover global factors, because empty clients never count as equal.
+            models.UniqueConstraint(
+                fields=["factor_key", "effective_from"], condition=models.Q(client=None), name="one_global_factor"
+            )
+        ]
         ordering = ["-effective_from"]
 
     def __str__(self) -> str:
@@ -188,7 +194,7 @@ class ActivityRow(models.Model):
     )
 
     # Source identifiers (SAP-centric but generic enough for other parsers)
-    plant_code = models.CharField(max_length=10, blank=True)
+    plant_code = models.CharField(max_length=50, blank=True)  # also holds meter and booking numbers
     material_number = models.CharField(max_length=50, blank=True)
     description = models.CharField(max_length=500, blank=True)
 

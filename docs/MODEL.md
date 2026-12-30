@@ -178,7 +178,7 @@ class ActivityRow(models.Model):
     raw_upload      = models.ForeignKey(RawUpload, on_delete=models.PROTECT, related_name="activity_rows")
 
     # Source identifiers
-    plant_code      = models.CharField(max_length=10, blank=True)
+    plant_code      = models.CharField(max_length=50, blank=True)
     material_number = models.CharField(max_length=50, blank=True)
     description     = models.CharField(max_length=500, blank=True)
 
@@ -195,7 +195,7 @@ class ActivityRow(models.Model):
     category        = models.CharField(max_length=100)           # e.g. 'stationary_combustion'
 
     # Emission estimate
-    emission_factor     = models.DecimalField(max_digits=10, decimal_places=4, null=True, blank=True)
+    emission_factor     = models.DecimalField(max_digits=10, decimal_places=6, null=True, blank=True)
     emission_factor_ref = models.ForeignKey("EmissionFactor", on_delete=models.PROTECT,
                                             null=True, blank=True, related_name="activity_rows")
     co2e_kg             = models.DecimalField(max_digits=18, decimal_places=4, null=True, blank=True,
@@ -262,7 +262,7 @@ def save(self, *args, **kwargs):
     super().save(*args, **kwargs)
 ```
 
-UI restriction alone is not enough — someone with shell access or direct API access could bypass it. Enforcing in `save()` means there is no code path that can modify a locked row.
+UI restriction alone is not enough — someone with shell access or direct API access could bypass it. `save()` refuses to change a locked row. The review endpoints write with `update()`, which skips `save()`, so they lock the row in the database first and check its status. If two people approve and reject a row at the same moment, only the first one counts (`tests/test_bad_input.py`).
 
 The `save()` override does two things beyond the LOCKED guard:
 
@@ -366,10 +366,10 @@ def delete(self, *args, **kwargs):
     raise ValueError("AuditLog entries cannot be deleted.")
 ```
 
-If you can edit or delete audit entries, the trail is worthless in a dispute. Both `save()` and `delete()` raise unconditionally on existing records — there is no escape hatch.
+If you can edit or delete audit entries, the trail is worthless in a dispute. Both `save()` and `delete()` raise on existing records. A bulk `delete()` skips these methods. Only the reset of the sample data uses that (`ingestor/accounts.py`). A real system would also take away the database user's right to delete.
 
 - **`save()`**: If `self.pk` is truthy (i.e. the record already exists in the database), I raise `ValueError` — no AuditLog row can ever be updated.
-- **`delete()`**: Unconditionally raises `ValueError` — no AuditLog row can ever be deleted via the ORM.
+- **`delete()`**: Unconditionally raises `ValueError` — a single AuditLog row can't be deleted.
 
 **Why `activity_row` uses `on_delete=PROTECT`.** I used `on_delete=PROTECT` so that if an `ActivityRow` is referenced by any `AuditLog` entry, Django will refuse to delete it (raises `ProtectedError`). I did this to prevent orphaned audit records. The `activity_row` FK is **not** nullable — every audit log entry must reference an existing ActivityRow.
 
@@ -459,14 +459,14 @@ I designed all parsers to normalise raw units to a canonical set before persisti
 | `km` | Travel | Haversine-computed (flights) or raw CSV (ground) | — |
 | `nights` | Travel | Raw CSV (`hotel_nights`) | — |
 
-I always preserve the original raw values in `RawUpload.raw_payload`. The original SAP MEINS code (e.g. `GAL`) and MENGE value (e.g. `132.5`) remain in the JSON, while I store the converted values (e.g. `501.3125 litres`) in the `ActivityRow`.
+I always preserve the original raw values in `RawUpload.raw_payload`. The original SAP MEINS code (e.g. `GAL`) and MENGE value (e.g. `132.5`) remain in the JSON, while I store the converted values (e.g. `501.5125 litres`) in the `ActivityRow`.
 
 **Concrete example from the codebase:**
 
 ```
 Input:   132.5 GAL (SAP MEINS field)
-Output:  132.5 × 3.785 = 501.3125 litres
-Stored:  ActivityRow.quantity = 501.3125, ActivityRow.unit = "litres"
+Output:  132.5 × 3.785 = 501.5125 litres
+Stored:  ActivityRow.quantity = 501.5125, ActivityRow.unit = "litres"
 Original: RawUpload.raw_payload = {"MEINS": "GAL", "MENGE": "132.5", ...}
 ```
 

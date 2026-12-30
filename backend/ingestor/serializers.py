@@ -8,6 +8,8 @@ from rest_framework import serializers
 
 from .models import ActivityRow, AuditLog
 
+MAX_ID = 2**63 - 1  # the largest number the database can store as an ID
+
 
 class ActivityRowSerializer(serializers.ModelSerializer):
     """
@@ -98,6 +100,25 @@ class UploadResponseSerializer(serializers.Serializer):
     rows_flagged = serializers.IntegerField()
 
 
+class RowFilterSerializer(serializers.Serializer):
+    """Filters of GET /api/rows/."""
+    source_type = serializers.ChoiceField(["SAP", "UTILITY", "TRAVEL"], required=False)
+    scope = serializers.ChoiceField([1, 2, 3], required=False)
+    status = serializers.ChoiceField(ActivityRow.STATUS_CHOICES, required=False)
+    is_flagged = serializers.BooleanField(required=False)
+    date_from = serializers.DateField(required=False)
+    date_to = serializers.DateField(required=False)
+
+    def to_internal_value(self, data):
+        upper = {name: data[name].upper() for name in ("source_type", "status") if name in data}
+        return super().to_internal_value({**data, **upper})
+
+
+class AuditLogFilterSerializer(serializers.Serializer):
+    """Filter of GET /api/audit-log/."""
+    row_id = serializers.IntegerField(min_value=1, max_value=MAX_ID, required=False)
+
+
 class LoginBodySerializer(serializers.Serializer):
     """Request body for POST /api/login/."""
     username = serializers.CharField(max_length=150)
@@ -112,8 +133,9 @@ class RejectBodySerializer(serializers.Serializer):
 class BulkApproveBodySerializer(serializers.Serializer):
     """Request body for POST /api/rows/bulk-approve/."""
     row_ids = serializers.ListField(
-        child=serializers.IntegerField(),
+        child=serializers.IntegerField(min_value=1, max_value=MAX_ID),
         allow_empty=False,
+        max_length=1000,
     )
 
 
