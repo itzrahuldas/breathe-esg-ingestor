@@ -1,7 +1,9 @@
 """
 ingestor/views.py
 ==================
-DRF API views for Breathe ESG Ingestor Phase 3.
+DRF API views for Breathe ESG Ingestor.
+
+Every view needs a login and works on the client of the logged-in user, see access.py.
 
 Endpoints implemented:
   POST   /api/upload/
@@ -19,7 +21,7 @@ import logging
 from datetime import datetime, timezone
 
 from django.db import transaction
-from django.db.models import Q, Sum
+from django.db.models import Sum
 from rest_framework import status
 from rest_framework.pagination import PageNumberPagination
 from rest_framework.parsers import FormParser, MultiPartParser
@@ -27,8 +29,8 @@ from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from .factors import load_factors
-from .models import ActivityRow, AuditLog, Client, PlantCode, RawUpload
+from .access import client_of
+from .models import ActivityRow, AuditLog, Client, RawUpload
 from .parsers.sap_parser import parse_sap_file
 from .parsers.utility_parser import parse_utility_file
 from .parsers.travel_parser import parse_travel_file
@@ -56,14 +58,6 @@ _SOURCE_TYPE_MAP = {
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
-
-def _actor_id(request: Request) -> int:
-    """Return the user pk, or 0 for anonymous/unauthenticated."""
-    user = getattr(request, "user", None)
-    if user and user.is_authenticated:
-        return user.pk
-    return 0
-
 
 def _now() -> datetime:
     return datetime.now(tz=timezone.utc)
@@ -110,7 +104,8 @@ class UploadView(APIView):
     Request (multipart/form-data):
       file        — the CSV file
       source_type — 'SAP' | 'UTILITY' | 'TRAVEL'
-      client_id   — integer PK of the Client tenant
+
+    The rows go to the client of the logged-in user. A file is stored completely or not at all.
 
     Response 200:
       { "upload_id": "<uuid>", "rows_created": <int>, "rows_flagged": <int> }
@@ -119,100 +114,57 @@ class UploadView(APIView):
     parser_classes = [MultiPartParser, FormParser]
 
     def post(self, request: Request) -> Response:
+        client = client_of(request)
+        source_type = (request.data.get("source_type") or "").strip().upper()
+        uploaded_file = request.FILES.get("file")
+
+        if not uploaded_file:
+            return Response(
+                {"error": "No file provided. Include a 'file' field."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        if source_type not in _SOURCE_TYPE_MAP:
+            return Response(
+                {
+                    "error": (
+                        f"Invalid source_type '{source_type}'. "
+                        "Must be one of: SAP, UTILITY, TRAVEL."
+                    )
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        _, parser_fn = _SOURCE_TYPE_MAP[source_type]
         try:
-            source_type = (request.data.get("source_type") or "").strip().upper()
-            client_id_raw = request.data.get("client_id", "")
-            uploaded_file = request.FILES.get("file")
-
-            # --- Validation ---
-            if not uploaded_file:
-                return Response(
-                    {"error": "No file provided. Include a 'file' field."},
-                    status=status.HTTP_400_BAD_REQUEST,
-                )
-
-            if source_type not in _SOURCE_TYPE_MAP:
-                return Response(
-                    {
-                        "error": (
-                            f"Invalid source_type '{source_type}'. "
-                            "Must be one of: SAP, UTILITY, TRAVEL."
-                        )
-                    },
-                    status=status.HTTP_400_BAD_REQUEST,
-                )
-
-            try:
-                client_id = int(client_id_raw)
-            except (TypeError, ValueError):
-                return Response(
-                    {"error": f"client_id must be an integer, got '{client_id_raw}'."},
-                    status=status.HTTP_400_BAD_REQUEST,
-                )
-
-            # Try to find existing client first
-            client = Client.objects.filter(pk=client_id).first()
-
-            if client is None:
-                # Client not found — look up by slug instead
-                client = Client.objects.filter(
-                    slug="breathe-demo-corp"
-                ).first()
-
-            if client is None:
-                # No client exists at all — return clear error
-                return Response(
-                    {
-                        "error": f"Client {client_id} not found. "
-                                  "Run /api/setup/ first to initialise demo data."
-                    },
-                    status=status.HTTP_400_BAD_REQUEST
-                )
-
-            # --- Parse ---
-            _, parser_fn = _SOURCE_TYPE_MAP[source_type]
-
-            try:
+            with transaction.atomic():
                 text_file = io.TextIOWrapper(uploaded_file, encoding="utf-8-sig")
-                result = parser_fn(text_file, client.pk, _actor_id(request))
-            except Exception as exc:  # noqa: BLE001
-                logger.exception("CSV parse failed for source_type=%s", source_type)
-                return Response(
-                    {"error": f"CSV parse failed: {exc}"},
-                    status=status.HTTP_400_BAD_REQUEST,
-                )
-
-            # Normalise result: sap_parser returns list[int], others return list[dict]
-            if result and isinstance(result[0], dict):
-                row_ids = [r["activity_row_id"] for r in result]
-            else:
-                row_ids = list(result)
-
-            flagged_count = ActivityRow.objects.filter(
-                pk__in=row_ids, is_flagged=True
-            ).count()
-
+                result = parser_fn(text_file, client.pk, request.user.pk)
+        except Exception:  # noqa: BLE001
+            logger.exception("CSV parse failed for source_type=%s", source_type)
             return Response(
-                {
-                    "upload_id": str(uuid.uuid4()),  # logical batch ID for this upload
-                    "rows_created": len(row_ids),
-                    "rows_flagged": flagged_count,
-                },
-                status=status.HTTP_200_OK,
+                {"error": "This file could not be read. Nothing was stored. Check that it is a CSV of the chosen type."},
+                status=status.HTTP_400_BAD_REQUEST,
             )
-        except Exception as e:
-            import traceback
-            import logging
-            logger = logging.getLogger(__name__)
-            logger.error(f"Upload failed: {str(e)}")
-            logger.error(traceback.format_exc())
-            return Response(
-                {
-                    "error": "Upload failed.",
-                    "detail": str(e)
-                },
-                status=status.HTTP_500_INTERNAL_SERVER_ERROR
-            )
+
+        # Normalise result: sap_parser returns list[int], others return list[dict]
+        if result and isinstance(result[0], dict):
+            row_ids = [r["activity_row_id"] for r in result]
+        else:
+            row_ids = list(result)
+
+        flagged_count = ActivityRow.objects.filter(
+            pk__in=row_ids, is_flagged=True
+        ).count()
+
+        return Response(
+            {
+                "upload_id": str(uuid.uuid4()),  # logical batch ID for this upload
+                "rows_created": len(row_ids),
+                "rows_flagged": flagged_count,
+            },
+            status=status.HTTP_200_OK,
+        )
 
 
 # ===========================================================================
@@ -224,7 +176,6 @@ class RowListView(APIView):
     Return a paginated, filtered list of ActivityRow objects.
 
     Query params:
-      client_id    — integer PK (REQUIRED — returns 400 if missing)
       source_type  — 'SAP' | 'UTILITY' | 'TRAVEL'
       scope        — 1 | 2 | 3
       status       — PENDING | FLAGGED | APPROVED | LOCKED | REJECTED
@@ -234,20 +185,9 @@ class RowListView(APIView):
     """
 
     def get(self, request: Request) -> Response:
-        qs = ActivityRow.objects.select_related("raw_upload", "emission_factor_ref")
+        qs = ActivityRow.objects.filter(client=client_of(request)).select_related("raw_upload", "emission_factor_ref")
 
         # --- Filters ---
-        client_id = request.query_params.get("client_id")
-
-        # SECURITY: client_id is mandatory.
-        # Never return rows across all tenants.
-        if not client_id:
-            return Response(
-                {"error": "client_id query parameter is required."},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-
-        qs = qs.filter(client_id=client_id)
 
         SOURCE_FILTER_MAP = {
             "SAP":     RawUpload.SOURCE_SAP,
@@ -302,7 +242,7 @@ class ApproveRowView(APIView):
 
     def patch(self, request: Request, pk: int) -> Response:
         try:
-            row = ActivityRow.objects.select_related("client").get(pk=pk)
+            row = ActivityRow.objects.select_related("client").get(pk=pk, client=client_of(request))
         except ActivityRow.DoesNotExist:
             return Response(
                 {"error": f"ActivityRow {pk} not found."},
@@ -315,9 +255,8 @@ class ApproveRowView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        actor = _actor_id(request)
         with transaction.atomic():
-            _approve_and_lock(row, actor, row.client)
+            _approve_and_lock(row, request.user.pk, row.client)
 
         row.refresh_from_db()
         return Response(ActivityRowSerializer(row).data, status=status.HTTP_200_OK)
@@ -341,7 +280,7 @@ class RejectRowView(APIView):
             return Response(body.errors, status=status.HTTP_400_BAD_REQUEST)
 
         try:
-            row = ActivityRow.objects.select_related("client").get(pk=pk)
+            row = ActivityRow.objects.select_related("client").get(pk=pk, client=client_of(request))
         except ActivityRow.DoesNotExist:
             return Response(
                 {"error": f"ActivityRow {pk} not found."},
@@ -356,7 +295,7 @@ class RejectRowView(APIView):
 
         reason = body.validated_data["reason"]
         before = {"status": row.status}
-        actor = _actor_id(request)
+        actor = request.user.pk
 
         with transaction.atomic():
             ActivityRow.objects.filter(pk=pk).update(
@@ -398,15 +337,15 @@ class BulkApproveView(APIView):
             return Response(body.errors, status=status.HTTP_400_BAD_REQUEST)
 
         row_ids = body.validated_data["row_ids"]
-        actor = _actor_id(request)
+        actor = request.user.pk
         approved = 0
         skipped = 0
 
         with transaction.atomic():
-            rows = ActivityRow.objects.select_related("client").filter(pk__in=row_ids)
+            rows = ActivityRow.objects.select_related("client").filter(pk__in=row_ids, client=client_of(request))
             found_ids = set(rows.values_list("pk", flat=True))
 
-            # Count IDs that weren't found at all as skipped
+            # Count IDs that weren't found, or belong to another client, as skipped
             skipped += len(set(row_ids) - found_ids)
 
             for row in rows:
@@ -428,9 +367,7 @@ class BulkApproveView(APIView):
 
 class SummaryView(APIView):
     """
-    Aggregate summary for a client.
-
-    Query param: client_id (required)
+    Aggregate summary for the client of the logged-in user.
 
     Response:
       {
@@ -445,14 +382,7 @@ class SummaryView(APIView):
     """
 
     def get(self, request: Request) -> Response:
-        client_id = request.query_params.get("client_id")
-        if not client_id:
-            return Response(
-                {"error": "client_id query parameter is required."},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-
-        qs = ActivityRow.objects.filter(client_id=client_id)
+        qs = ActivityRow.objects.filter(client=client_of(request))
 
         total_rows = qs.count()
         pending_review = qs.filter(
@@ -497,19 +427,11 @@ class AuditLogView(APIView):
     Return AuditLog entries, newest first.
 
     Query params:
-      client_id — required
-      row_id    — optional, filter by ActivityRow pk
+      row_id — optional, filter by ActivityRow pk
     """
 
     def get(self, request: Request) -> Response:
-        client_id = request.query_params.get("client_id")
-        if not client_id:
-            return Response(
-                {"error": "client_id query parameter is required."},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-
-        qs = AuditLog.objects.filter(client_id=client_id).order_by("-timestamp")
+        qs = AuditLog.objects.filter(client=client_of(request)).order_by("-timestamp")
 
         row_id = request.query_params.get("row_id")
         if row_id:
@@ -520,52 +442,3 @@ class AuditLogView(APIView):
         page = paginator.paginate_queryset(qs, request)
         serializer = AuditLogSerializer(page, many=True)
         return paginator.get_paginated_response(serializer.data)
-
-
-# ===========================================================================
-# GET /api/setup/  — one-time demo bootstrap (idempotent)
-# ===========================================================================
-
-_DEMO_PLANT_CODES = [
-    {"code": "IN01", "site_name": "Mumbai Plant",     "country": "IN"},
-    {"code": "IN02", "site_name": "Pune Factory",     "country": "IN"},
-    {"code": "IN03", "site_name": "Chennai Plant",    "country": "IN"},
-    {"code": "IN04", "site_name": "Hyderabad Campus", "country": "IN"},
-    {"code": "DE07", "site_name": "Frankfurt Office", "country": "DE"},
-]
-
-
-class SetupView(APIView):
-    """
-    Idempotent bootstrap endpoint. Creates the demo Client (pk=1) and
-    PlantCode reference rows if they don't already exist.
-
-    GET /api/setup/
-    Safe to call repeatedly - never overwrites existing data.
-    """
-
-    def get(self, request: Request) -> Response:
-        client, client_created = Client.objects.get_or_create(
-            slug="breathe-demo-corp",
-            defaults={"name": "Breathe Demo Corp"},
-        )
-
-        pc_created = 0
-        for pc in _DEMO_PLANT_CODES:
-            _, created = PlantCode.objects.get_or_create(
-                client=client,
-                code=pc["code"],
-                defaults={"site_name": pc["site_name"], "country": pc["country"]},
-            )
-            if created:
-                pc_created += 1
-
-        load_factors()
-
-        return Response({
-            "client_id": client.pk,
-            "client_name": client.name,
-            "client_created": client_created,
-            "plant_codes_created": pc_created,
-            "message": "Demo client ready. You can now upload CSV files.",
-        }, status=status.HTTP_200_OK)

@@ -137,9 +137,9 @@ Implementation: `split_billing_period()` in `utility_parser.py`.
    electricity. Some clients may require
    EPA, GHG Protocol, or a client-specific government mandate.)
 
-4. **Is multi-user access needed before go-live?**
-   (Analyst vs approver vs read-only auditor roles — see TRADEOFFS.md.
-   Currently any caller can approve any row with no authentication.)
+4. **Which roles are needed before go-live?**
+   (Today a user either may change data or is read-only. Analyst, approver and
+   auditor are not separate — see TRADEOFFS.md.)
 
 5. **Should editing a flagged row auto-clear the flag?**
    (Core product question for the future `PATCH /api/rows/{id}/` endpoint.

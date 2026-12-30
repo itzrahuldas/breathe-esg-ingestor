@@ -8,6 +8,7 @@ Hard constraints enforced here:
   4. Every model carries a client ForeignKey for multi-tenancy.
 """
 
+from django.conf import settings
 from django.db import models
 from django.utils import timezone
 
@@ -28,6 +29,17 @@ class Client(models.Model):
 
     def __str__(self) -> str:
         return self.name
+
+
+class Membership(models.Model):
+    """The client a user belongs to. Users without one can log in but see nothing."""
+
+    user = models.OneToOneField(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="membership")
+    client = models.ForeignKey(Client, on_delete=models.CASCADE, related_name="memberships")
+    can_edit = models.BooleanField(default=False, help_text="May upload, approve and reject. Otherwise read-only.")
+
+    def __str__(self) -> str:
+        return f"{self.user} at {self.client}"
 
 
 # ---------------------------------------------------------------------------

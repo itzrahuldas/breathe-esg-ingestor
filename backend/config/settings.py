@@ -2,19 +2,21 @@
 Django settings for Breathe ESG Ingestor.
 
 Environment variables (set via .env locally, Render dashboard in production):
-  DJANGO_SECRET_KEY   — required in production (auto-generated fallback for dev)
+  DJANGO_SECRET_KEY   — any long random text (without it, a new key is made at every start)
   DATABASE_URL        — Render PostgreSQL URL  (falls back to SQLite for dev/test)
   DEBUG               — 'True' locally, 'False' in production
   ALLOWED_HOSTS       — space-separated list (default: * for prototype)
-  CORS_ALLOW_ALL      — 'True' to allow all origins (prototype default)
-  FRONTEND_URL        — e.g. https://breathe-esg.vercel.app (for CORS origins)
+  CORS_ALLOWED_ORIGINS — comma-separated addresses of the frontend
+  ANALYST_PASSWORD    — password of the account that may change the sample data
 """
 
 import os
+from datetime import timedelta
 from pathlib import Path
 
 import dj_database_url
-from decouple import config, Csv
+from decouple import Csv, config
+from django.core.management.utils import get_random_secret_key
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 
@@ -23,7 +25,7 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 # ------------------------------------------------------------------
 SECRET_KEY = config(
     "DJANGO_SECRET_KEY",
-    default="dev-insecure-key-change-me-in-production-breathe-esg-2024",
+    default=get_random_secret_key(),
 )
 DEBUG = config("DEBUG", default=False, cast=bool)
 
@@ -46,6 +48,7 @@ INSTALLED_APPS = [
     "django.contrib.staticfiles",
     # Third-party
     "rest_framework",
+    "knox",
     "corsheaders",
     # ESG apps
     "ingestor",
@@ -63,15 +66,13 @@ MIDDLEWARE = [
 ]
 
 # ------------------------------------------------------------------
-# CORS — allow all origins for prototype
+# CORS — only the frontend may call the API from a browser
 # ------------------------------------------------------------------
-CORS_ALLOW_ALL_ORIGINS = config("CORS_ALLOW_ALL", default=True, cast=bool)
 CORS_ALLOWED_ORIGINS = config(
     "CORS_ALLOWED_ORIGINS",
-    default="http://localhost:5173,http://localhost:3000",
+    default="https://breathe-esg-ingestor.vercel.app,http://localhost:5173",
     cast=Csv(),
 )
-CORS_ALLOW_CREDENTIALS = True
 
 # ------------------------------------------------------------------
 # Django REST Framework
@@ -84,16 +85,15 @@ if DEBUG:
 
 REST_FRAMEWORK = {
     "DEFAULT_RENDERER_CLASSES": _drf_renderers,
-    "DEFAULT_AUTHENTICATION_CLASSES": [
-        "rest_framework.authentication.SessionAuthentication",
-        "rest_framework.authentication.BasicAuthentication",
-    ],
-    "DEFAULT_PERMISSION_CLASSES": [
-        "rest_framework.permissions.AllowAny",
-    ],
+    "DEFAULT_AUTHENTICATION_CLASSES": ["knox.auth.TokenAuthentication"],
+    "DEFAULT_PERMISSION_CLASSES": ["ingestor.access.ClientMember"],
+    "DEFAULT_THROTTLE_RATES": {"login": "10/min", "demo-login": "30/min"},
     "DEFAULT_PAGINATION_CLASS": "rest_framework.pagination.PageNumberPagination",
     "PAGE_SIZE": 50,
 }
+
+# Login tokens. knox stores only a hash of each token.
+REST_KNOX = {"TOKEN_TTL": timedelta(hours=10)}
 
 # ------------------------------------------------------------------
 # Templates (required for DRF browsable API and Django error pages)

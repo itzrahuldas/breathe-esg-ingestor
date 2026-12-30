@@ -85,7 +85,7 @@ a { color: var(--blue-lt); text-decoration: none; }
 .nav-link:hover { color: var(--text-primary); background: var(--bg-elevated); }
 .nav-link.active { color: var(--text-primary); background: var(--bg-elevated); }
 .navbar-spacer { flex: 1; }
-.navbar-client { font-size:.75rem; color: var(--text-muted); background: var(--bg-elevated); padding:4px 10px; border-radius:20px; }
+.navbar-client { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size:.75rem; color: var(--text-muted); background: var(--bg-elevated); padding:4px 10px; border-radius:20px; }
 
 /* ── Cards ── */
 .card {
@@ -317,3 +317,20 @@ tbody tr.row-rejected { opacity: .55; }
 
 /* Emission factor and link to its source, under the kgCO2e value */
 .factor-link { display: block; font-size: .7rem; font-weight: 400; color: var(--text-secondary); }
+
+/* Login */
+.login { min-height: 100vh; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 20px; }
+.login-card { width: 100%; max-width: 380px; }
+.login-note { font-size: .8rem; color: var(--text-secondary); margin: 10px 0 0; }
+.login-form { display: grid; gap: 8px; margin-top: 20px; padding-top: 20px; border-top: 1px solid var(--border-subtle); }
+.login-form label { font-size: .8rem; color: var(--text-secondary); }
+.login-form .btn { margin-top: 8px; }
+.login-error { margin-top: 14px; font-size: .85rem; color: var(--red-lt); }
+.read-only-note { padding: 14px 16px; border: 1px solid var(--border-subtle); border-radius: 8px; color: var(--text-secondary); }
+
+/* Keep the navigation on one line in narrow windows */
+.navbar-logo, .nav-link, .navbar .btn { white-space: nowrap; flex-shrink: 0; }
+@media (max-width: 760px) {
+  .navbar { overflow-x: auto; }
+  .navbar-client { display: none; }
+}

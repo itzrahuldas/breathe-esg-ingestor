@@ -6,7 +6,7 @@ DRF serializers for all API endpoints.
 
 from rest_framework import serializers
 
-from .models import ActivityRow, AuditLog, RawUpload
+from .models import ActivityRow, AuditLog
 
 
 class ActivityRowSerializer(serializers.ModelSerializer):
@@ -96,6 +96,12 @@ class UploadResponseSerializer(serializers.Serializer):
     upload_id = serializers.CharField()
     rows_created = serializers.IntegerField()
     rows_flagged = serializers.IntegerField()
+
+
+class LoginBodySerializer(serializers.Serializer):
+    """Request body for POST /api/login/."""
+    username = serializers.CharField(max_length=150)
+    password = serializers.CharField(max_length=1000, trim_whitespace=False)
 
 
 class RejectBodySerializer(serializers.Serializer):

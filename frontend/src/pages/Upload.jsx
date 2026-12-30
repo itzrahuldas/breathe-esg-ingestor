@@ -53,7 +53,7 @@ function DropZone({ zone, file, onFile, onUpload, loading }) {
   );
 }
 
-export default function Upload() {
+export default function Upload({ canEdit }) {
   const [files, setFiles] = useState({ SAP: null, UTILITY: null, TRAVEL: null });
   const [loading, setLoading] = useState({ SAP: false, UTILITY: false, TRAVEL: false });
 
@@ -83,7 +83,8 @@ export default function Upload() {
         Drag and drop a CSV file into the appropriate zone, or click to browse.
         Raw data is stored immutably — uploads cannot overwrite existing records.
       </p>
-      <div className="upload-grid">
+      {!canEdit && <p className="read-only-note">This account is read-only, so it can't upload files.</p>}
+      {canEdit && <div className="upload-grid">
         {ZONES.map(z => (
           <DropZone
             key={z.key} zone={z}
@@ -93,7 +94,7 @@ export default function Upload() {
             loading={loading[z.key]}
           />
         ))}
-      </div>
+      </div>}
     </main>
   );
 }

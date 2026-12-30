@@ -4,75 +4,47 @@ config/urls.py
 Root URL configuration for Breathe ESG Ingestor.
 """
 
+import logging
+
+from django.db import DatabaseError, connection
 from django.http import JsonResponse
 from django.urls import path
+from knox.views import LogoutView
 
+from ingestor.auth_views import DemoLoginView, LoginView, MeView
 from ingestor.views import (
     AuditLogView,
     ApproveRowView,
     BulkApproveView,
     RejectRowView,
     RowListView,
-    SetupView,
     SummaryView,
     UploadView,
 )
 
+logger = logging.getLogger("ingestor")
+
 
 def health_check(request):
-    from django.db import connection
-    from django.db.migrations.executor import MigrationExecutor
-
-    # Check pending migrations
-    try:
-        executor = MigrationExecutor(connection)
-        targets = executor.loader.graph.leaf_nodes()
-        pending = executor.migration_plan(targets)
-        pending_list = [str(m) for m, _ in pending]
-    except Exception as e:
-        pending_list = [f"ERROR: {str(e)}"]
-
-    # Check DB connection
+    """Open to everyone, so it only says whether the server and its database answer."""
     try:
         with connection.cursor() as cursor:
             cursor.execute("SELECT 1")
-        db_status = "ok"
-    except Exception as e:
-        db_status = f"error: {str(e)}"
-
-    # Check key model counts
-    try:
-        from ingestor.models import (
-            Client, EmissionFactor, ActivityRow,
-            RawUpload, AuditLog
-        )
-        model_counts = {
-            "clients": Client.objects.count(),
-            "emission_factors": EmissionFactor.objects.count(),
-            "activity_rows": ActivityRow.objects.count(),
-            "raw_uploads": RawUpload.objects.count(),
-            "audit_logs": AuditLog.objects.count(),
-        }
-    except Exception as e:
-        model_counts = {"error": str(e)}
-
-    return JsonResponse({
-        "status": "ok",
-        "service": "breathe-esg-backend",
-        "version": "1.0.0",
-        "database": db_status,
-        "pending_migrations": pending_list,
-        "pending_migration_count": len(pending_list),
-        "model_counts": model_counts,
-    })
+    except DatabaseError:
+        logger.exception("Health check: the database does not answer")
+        return JsonResponse({"status": "database error"}, status=503)
+    return JsonResponse({"status": "ok"})
 
 
 urlpatterns = [
     # Health check — root path
     path("", health_check, name="health-check"),
 
-    # One-time demo bootstrap — creates Client pk=1 and PlantCodes
-    path("api/setup/", SetupView.as_view(), name="api-setup"),
+    # Accounts. Only these two logins are open, everything else under api/ needs a token.
+    path("api/login/",      LoginView.as_view(),     name="api-login"),
+    path("api/demo-login/", DemoLoginView.as_view(), name="api-demo-login"),
+    path("api/logout/",     LogoutView.as_view(),    name="api-logout"),
+    path("api/me/",         MeView.as_view(),        name="api-me"),
 
     # Upload
     path("api/upload/", UploadView.as_view(), name="api-upload"),
@@ -80,11 +52,9 @@ urlpatterns = [
     # Row listing
     path("api/rows/", RowListView.as_view(), name="api-rows-list"),
 
-    # Bulk approve (must come BEFORE <uuid:pk> routes to avoid collision)
+    # Bulk approve 
     path("api/rows/bulk-approve/", BulkApproveView.as_view(), name="api-rows-bulk-approve"),
 
-    # Bug 2 fix reverted: ActivityRow uses integer PK (Django default), not UUID.
-    # The original <int:pk> was correct. 404s were caused by ALLOWED_HOSTS/DEBUG issue.
     path("api/rows/<int:pk>/approve/", ApproveRowView.as_view(), name="api-rows-approve"),
     path("api/rows/<int:pk>/reject/",  RejectRowView.as_view(),  name="api-rows-reject"),
 

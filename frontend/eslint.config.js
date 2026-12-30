@@ -17,5 +17,10 @@ export default defineConfig([
       globals: globals.browser,
       parserOptions: { ecmaFeatures: { jsx: true } },
     },
+    rules: {
+      // The pages load their data in an effect and show a spinner meanwhile.
+      'react-hooks/set-state-in-effect': 'off',
+    },
   },
+  { files: ['vite.config.js'], languageOptions: { globals: globals.node } },
 ])

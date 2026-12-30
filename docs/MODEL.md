@@ -21,7 +21,7 @@ class Client(models.Model):
         ordering = ["name"]
 ```
 
-**Why it exists — multi-tenancy.** This model solves the problem of data isolation. It acts as the tenancy anchor, meaning every queryset in the codebase filters by `client_id` so one company's emissions data is never visible to another. For the prototype, `client_id` comes in as a query parameter. This is fine for a demo but not for real access control — in production this needs to resolve from the authenticated user's organisation.
+**Why it exists — multi-tenancy.** This model solves the problem of data isolation. It acts as the tenancy anchor, meaning every queryset in the codebase filters by `client_id` so one company's emissions data is never visible to another. The client comes from the logged-in user through `Membership` (see [Multi-Tenancy](#multi-tenancy)), never from the request.
 
 ---
 
@@ -42,7 +42,7 @@ class PlantCode(models.Model):
 
 **Why it exists.** This model solves the problem of unreadable SAP data. SAP WERKS codes like `IN01` or `DE07` are meaningless to an analyst, so I added this lookup table to map those four-character codes to human-readable site names and countries. I seeded the demo with five hardcoded codes. In a real deployment, this needs to be populated directly from the client's SAP T001W master table.
 
-The demo bootstrap (`SetupView` in `views.py`) seeds five plant codes:
+The `seed_mock_data` command seeds five plant codes:
 
 | Code | Site Name | Country |
 |------|-----------|---------|
@@ -386,20 +386,18 @@ If you can edit or delete audit entries, the trail is worthless in a dispute. Bo
 
 ## Multi-Tenancy
 
-One database, multiple clients. Every table has a client FK and every queryset filters by it. It is not middleware-level isolation — it is enforced per-query in the view layer via a **query-parameter-based client filter**.
+One database, several clients. Every table has a client FK, and every view filters by it.
 
-**How each view gets `client_id`:**
+**Where the client comes from.** Each user has one `Membership`, which names the client and says whether the user may change data (`can_edit`). `ingestor/access.py` holds the two rules that every view uses:
 
-| Endpoint | Method | Client Resolution |
-|----------|--------|-------------------|
-| `POST /api/upload/` | Form field `client_id` in request body | `Client.objects.get_or_create(pk=client_id, defaults={"name": "Breathe Demo Corp", "slug": "breathe-demo-corp"})` — **auto-creates** the client if it doesn't exist |
-| `GET /api/rows/` | Query param `?client_id=` (required) | Returns `400 {"error": "client_id query parameter is required."}` if missing — consistent with SummaryView and AuditLogView |
-| `GET /api/summary/` | Query param `?client_id=` (required) | Returns `400 {"error": "client_id query parameter is required."}` if missing |
-| `GET /api/audit-log/` | Query param `?client_id=` (required) | Returns `400 {"error": "client_id query parameter is required."}` if missing |
-| `PATCH /api/rows/{id}/approve/` | Resolved from the ActivityRow itself (`row.client`) | N/A — operates on a specific row |
-| `PATCH /api/rows/{id}/reject/` | Resolved from the ActivityRow itself (`row.client`) | N/A — operates on a specific row |
+| Rule | What it does |
+|------|--------------|
+| `ClientMember` | The default permission of all views. No token: `401`. A user without a membership, or a read-only user who tries to change data: `403` |
+| `client_of(request)` | Returns the client of the logged-in user. A request with any other `client_id` gets `403`, with the same answer whether that client exists or not |
 
-**~~Multi-tenancy leak in RowListView~~ — FIXED.** Before the fix, omitting `?client_id=` returned all rows across all tenants. Now every list endpoint returns HTTP 400 if `client_id` is missing. The approve/reject endpoints resolve the client from the row's own FK — so they never needed the param, meaning isolation is maintained.
+Rows are looked up inside the user's client. Approving or rejecting a row of another client answers `404`, as if the row did not exist.
+
+**What was wrong before.** Every endpoint was open, and the client came from a `client_id` in the request. Anyone could read every client's data, and approve or reject any row by its number. An upload with an unknown `client_id` went to the demo client. `tests/test_access.py` covers each of these cases, and one test reads the URL configuration, so a new endpoint can't be left open by mistake.
 
 ---
 
@@ -524,7 +522,7 @@ The fix is to store the sheets of the other years as well and to choose the fact
 
 ### 4. Plant Code Lookup
 
-I seeded five hardcoded demo entries via the `SetupView` endpoint because we needed sample data for the prototype dashboard.
+I seeded five hardcoded demo entries with the `seed_mock_data` command because we needed sample data for the prototype dashboard.
 The risk is that any real-world SAP file will flag nearly every row with a "Plant code not found" error.
 The fix is to populate this table from the client's SAP T001W master data — this requires building a bulk import endpoint or SAP integration, which is a medium-effort feature.
 
@@ -546,31 +544,14 @@ The travel parser computes flight distances using great-circle haversine with on
 BOM, DEL, LHR, BLR, MAA, HYD, CCU, DXB, SIN, JFK
 ```
 
-### 6. CORS Configuration
+### 6. Login Tokens
 
-```python
-# settings.py
-CORS_ALLOW_ALL_ORIGINS = config("CORS_ALLOW_ALL", default=True, cast=bool)
-```
+Users log in with a password and get a token for 10 hours. `django-rest-knox` stores only a hash of it.
+The browser keeps the token in `sessionStorage`, so it ends with the tab, but a script injected into the page could read it.
+The fix is a cookie that scripts can't read. That needs the frontend and the API on the same domain, which the free hosting doesn't give.
 
-I set `CORS_ALLOW_ALL_ORIGINS` to `True` because it allowed the local frontend to connect to the backend without friction.
-The risk is that any origin can call the API, leaving it open to unauthorized clients.
-The fix is to restrict this to specific frontend domains — it is a trivial one-line settings change before deployment.
+Login tries are limited to 10 per minute and username. Each server process counts for itself, so several processes need a shared cache.
 
 ### 7. Health Check Endpoint
 
-```python
-def health_check(request):
-    return JsonResponse({
-        "status": "ok",
-        "service": "breathe-esg-backend",
-        "version": "1.0.0",
-    })
-```
-
-I added a simple JSON health check at the root path (`/`) because I needed to verify the web server was responding.
-The risk is that it only proves the web server is running, not that the database or parsers are actually healthy.
-The fix is to add a database ping to the health check — this is a quick five-minute update to the view.
-
----
-VERIFY: Compare section count against original — should be identical.
+`GET /` is open to everyone, so it answers only `{"status": "ok"}`, or `503` when the database does not answer. Details go to the log.

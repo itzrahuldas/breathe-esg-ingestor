@@ -9,7 +9,7 @@ What it creates
 1. Client          -- "Acme Corp Ltd"
 2. PlantCode rows  -- IN01 (Mumbai), IN02 (Pune), IN03 (Chennai), DE07 (Frankfurt)
                       XX99 is intentionally *absent* so that row flags.
-3. Django superuser -- username="analyst", password="demo1234"
+3. Accounts        -- "analyst" (may edit) and "demo" (read-only), see ingestor/accounts.py
 4. ActivityRows    -- parsed from the three fixture CSVs:
                         ingestor/fixtures/sample_sap.csv      -> 8 SAP rows
                         ingestor/fixtures/sample_utility.csv  -> 9+ rows (month splits)
@@ -31,16 +31,14 @@ Hard constraints honoured
 import io
 from pathlib import Path
 
-from django.contrib.auth import get_user_model
 from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
 
-from ingestor.models import ActivityRow, AuditLog, Client, PlantCode, RawUpload
+from ingestor.accounts import delete_client, ensure_accounts
+from ingestor.models import ActivityRow, Client, PlantCode
 from ingestor.parsers.sap_parser import parse_sap_file
 from ingestor.parsers.utility_parser import parse_utility_file
 from ingestor.parsers.travel_parser import parse_travel_file
-
-User = get_user_model()
 
 FIXTURES_DIR = Path(__file__).resolve().parent.parent.parent / "fixtures"
 
@@ -58,7 +56,7 @@ PLANT_CODES = [
 
 class Command(BaseCommand):
     help = (
-        "Seed the database with sample client, plant codes, superuser, "
+        "Seed the database with sample client, plant codes, accounts, "
         "and activity rows parsed from the three fixture CSVs."
     )
 
@@ -67,17 +65,17 @@ class Command(BaseCommand):
             "--reset",
             action="store_true",
             help=(
-                "Delete all existing ActivityRows, RawUploads, AuditLogs, "
-                "PlantCodes, and Clients before loading. "
-                "The superuser is kept."
+                "Delete the sample client with all its rows before loading. "
+                "Other clients are kept."
             ),
         )
 
     # ------------------------------------------------------------------
 
     def handle(self, *args, **options):
-        # Bug 4 fix: idempotent guard — skip if data already loaded
-        if not options["reset"] and Client.objects.filter(slug="acme-corp-ltd").exists():
+        client = Client.objects.filter(slug="acme-corp-ltd").first()
+        if client and not options["reset"]:
+            ensure_accounts(client)
             self.stdout.write(
                 self.style.WARNING(
                     "[SKIP] Sample data already loaded (Client 'Acme Corp Ltd' exists). "
@@ -86,12 +84,10 @@ class Command(BaseCommand):
             )
             return
 
-        if options["reset"]:
-            self._reset()
-
         with transaction.atomic():
+            delete_client("acme-corp-ltd")
             client  = self._create_client()
-            user    = self._create_superuser()
+            user    = ensure_accounts(client)
             self._create_plant_codes(client)
             sap_ids = self._parse_sap(client, user)
             uti_ids = self._parse_utility(client, user)
@@ -103,17 +99,6 @@ class Command(BaseCommand):
     # Private helpers
     # ------------------------------------------------------------------
 
-    def _reset(self):
-        self.stdout.write(self.style.WARNING("[RESET] Wiping existing data..."))
-        AuditLog.objects.all().delete()      # must go first (FK -> ActivityRow)
-        ActivityRow.objects.all().delete()
-        RawUpload.objects.all().delete()
-        PlantCode.objects.all().delete()
-        Client.objects.all().delete()
-        self.stdout.write("       Cleared: ActivityRows, RawUploads, AuditLogs, PlantCodes, Clients.")
-
-    # ------------------------------------------------------------------
-
     def _create_client(self) -> Client:
         client, created = Client.objects.get_or_create(
             slug="acme-corp-ltd",
@@ -122,28 +107,6 @@ class Command(BaseCommand):
         verb = "Created" if created else "Found existing"
         self.stdout.write(f"[OK]   {verb} client: {client.name} (pk={client.pk})")
         return client
-
-    # ------------------------------------------------------------------
-
-    def _create_superuser(self):
-        username = "analyst"
-        password = "demo1234"
-
-        if User.objects.filter(username=username).exists():
-            user = User.objects.get(username=username)
-            self.stdout.write(f"[OK]   Found existing superuser: '{username}' (pk={user.pk})")
-        else:
-            user = User.objects.create_superuser(
-                username=username,
-                password=password,
-                email="analyst@breathe-esg.example",
-            )
-            self.stdout.write(
-                self.style.SUCCESS(
-                    f"[OK]   Created superuser '{username}' / password '{password}'"
-                )
-            )
-        return user
 
     # ------------------------------------------------------------------
 
@@ -232,7 +195,7 @@ class Command(BaseCommand):
         self.stdout.write(self.style.SUCCESS("  [DONE] Sample data loaded successfully!"))
         self.stdout.write(sep)
         self.stdout.write(f"  Client       : {client.name} (pk={client.pk})")
-        self.stdout.write(f"  Superuser    : analyst / demo1234")
+        self.stdout.write("  Accounts     : analyst (may edit), demo (read-only)")
         self.stdout.write(f"  ActivityRows : {total} total")
         self.stdout.write(f"    SAP        : {len(sap_ids)}")
         self.stdout.write(f"    Utility    : {len(uti_ids)} (after month splits)")

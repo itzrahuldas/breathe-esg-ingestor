@@ -9,7 +9,7 @@ What it creates
 1. Client          -- "Breathe Demo Corp"  (slug: breathe-demo-corp)
 2. PlantCode rows  -- IN01 Mumbai, IN02 Pune, IN03 Chennai, IN04 Hyderabad,
                       DE07 Frankfurt.  XX99 intentionally absent → flags.
-3. Superuser       -- username="analyst", password="demo1234"
+3. Accounts        -- "analyst" (may edit) and "demo" (read-only), see ingestor/accounts.py
 4. ActivityRows    -- parsed from the three mock CSVs:
                         fixtures/mock_sap.csv      → ~20 rows (fuel + electricity + flagged)
                         fixtures/mock_utility.csv  → ~20 rows (multi-site, multi-month)
@@ -34,17 +34,15 @@ Hard constraints honoured
 import io
 from pathlib import Path
 
-from django.contrib.auth import get_user_model
 from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
 from django.utils import timezone
 
-from ingestor.models import ActivityRow, AuditLog, Client, PlantCode, RawUpload
+from ingestor.accounts import delete_client, ensure_accounts
+from ingestor.models import ActivityRow, AuditLog, Client, PlantCode
 from ingestor.parsers.sap_parser import parse_sap_file
 from ingestor.parsers.utility_parser import parse_utility_file
 from ingestor.parsers.travel_parser import parse_travel_file
-
-User = get_user_model()
 
 FIXTURES_DIR = Path(__file__).resolve().parent.parent.parent / "fixtures"
 
@@ -72,59 +70,35 @@ class Command(BaseCommand):
             "--reset",
             action="store_true",
             help=(
-                "Delete all existing ActivityRows, RawUploads, AuditLogs, "
-                "PlantCodes, and Clients before loading."
+                "Delete the demo client with all its rows before loading. "
+                "Other clients are kept."
             ),
         )
 
     # ------------------------------------------------------------------
 
     def handle(self, *args, **options):
-        try:
-            from ingestor.models import Client
-            if Client.objects.filter(slug="breathe-demo-corp").exists():
-                self.stdout.write("Demo data already exists. Skipping seed.")
-                return
+        client = Client.objects.filter(slug=CLIENT_SLUG).first()
+        if client and not options["reset"]:
+            ensure_accounts(client)
+            self.stdout.write("Demo data already exists. Skipping seed.")
+            return
 
-            if options["reset"]:
-                self._reset()
+        with transaction.atomic():
+            delete_client(CLIENT_SLUG)
+            client = self._create_client()
+            user   = ensure_accounts(client)
+            self._create_plant_codes(client)
 
-            with transaction.atomic():
-                client = self._create_client()
-                user   = self._create_superuser()
-                self._create_plant_codes(client)
+            sap_ids = self._parse_sap(client, user)
+            uti_ids = self._parse_utility(client, user)
+            trv_ids = self._parse_travel(client, user)
+            self._simulate_lifecycle(sap_ids + uti_ids + trv_ids, client, user)
 
-                sap_ids = self._parse_sap(client, user)
-                uti_ids = self._parse_utility(client, user)
-                trv_ids = self._parse_travel(client, user)
-
-                all_ids = sap_ids + uti_ids + trv_ids
-                self._simulate_lifecycle(all_ids, client, user)
-
-            self._print_summary(client, sap_ids, uti_ids, trv_ids)
-        except Exception as e:
-            import traceback
-            self.stderr.write(f"Seed failed: {str(e)}")
-            self.stderr.write(traceback.format_exc())
+        self._print_summary(client, sap_ids, uti_ids, trv_ids)
 
     # ------------------------------------------------------------------
     # Private helpers
-    # ------------------------------------------------------------------
-
-    def _reset(self):
-        self.stdout.write(self.style.WARNING("[RESET] Wiping existing data..."))
-        # TRUNCATE with RESTART IDENTITY resets the pk sequence so Client always
-        # gets pk=1, matching the hardcoded VITE_CLIENT_ID=1 on the frontend.
-        from django.db import connection
-        with connection.cursor() as cursor:
-            # Truncate leaf tables first to satisfy FK constraints, then root.
-            cursor.execute("TRUNCATE TABLE ingestor_auditlog")
-            cursor.execute("TRUNCATE TABLE ingestor_activityrow")
-            cursor.execute("TRUNCATE TABLE ingestor_rawupload")
-            cursor.execute("TRUNCATE TABLE ingestor_plantcode")
-            cursor.execute("TRUNCATE TABLE ingestor_client RESTART IDENTITY")
-        self.stdout.write("       Cleared + sequences reset: Client pk will restart at 1.")
-
     # ------------------------------------------------------------------
 
     def _create_client(self) -> Client:
@@ -143,27 +117,6 @@ class Command(BaseCommand):
             self.stdout.write(f"[OK]   Found existing client: {client.name} (pk={client.pk})")
         
         return client
-
-    # ------------------------------------------------------------------
-
-    def _create_superuser(self):
-        username = "analyst"
-        password = "demo1234"
-        if User.objects.filter(username=username).exists():
-            user = User.objects.get(username=username)
-            self.stdout.write(f"[OK]   Found existing superuser: '{username}' (pk={user.pk})")
-        else:
-            user = User.objects.create_superuser(
-                username=username,
-                password=password,
-                email="analyst@breathe-esg.example",
-            )
-            self.stdout.write(
-                self.style.SUCCESS(
-                    f"[OK]   Created superuser '{username}' / password '{password}'"
-                )
-            )
-        return user
 
     # ------------------------------------------------------------------
 
@@ -328,12 +281,12 @@ class Command(BaseCommand):
         self.stdout.write(self.style.SUCCESS("  [DONE] Mock data seeded successfully!"))
         self.stdout.write(sep)
         self.stdout.write(f"  Client       : {client.name} (pk={client.pk})")
-        self.stdout.write(f"  Superuser    : analyst / demo1234")
+        self.stdout.write("  Accounts     : analyst (may edit), demo (read-only)")
         self.stdout.write(f"  ActivityRows : {total} total")
         self.stdout.write(f"    SAP rows   : {len(sap_ids)}")
         self.stdout.write(f"    Utility    : {len(uti_ids)}")
         self.stdout.write(f"    Travel     : {len(trv_ids)}")
-        self.stdout.write(f"  Status breakdown:")
+        self.stdout.write("  Status breakdown:")
         self.stdout.write(f"    PENDING    : {counts[ActivityRow.STATUS_PENDING]}")
         self.stdout.write(f"    FLAGGED    : {counts[ActivityRow.STATUS_FLAGGED]}")
         self.stdout.write(f"    LOCKED     : {counts[ActivityRow.STATUS_LOCKED]}")
@@ -341,7 +294,6 @@ class Command(BaseCommand):
         self.stdout.write(f"  Scope 1/2/3  : {scope_cts[1]} / {scope_cts[2]} / {scope_cts[3]}")
         self.stdout.write(f"  Total CO2e   : {co2_sum:,.2f} kgCO2e")
         self.stdout.write(sep)
-        self.stdout.write(f"  Frontend URL : http://localhost:5173/?client_id={client.pk}")
-        self.stdout.write(f"  API base     : http://localhost:8000/api/")
-        self.stdout.write(f"  Summary API  : http://localhost:8000/api/summary/?client_id={client.pk}")
+        self.stdout.write("  Frontend     : http://localhost:5173")
+        self.stdout.write("  Set a password: python manage.py changepassword analyst")
         self.stdout.write(sep)

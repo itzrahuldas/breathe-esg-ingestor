@@ -1,58 +1,61 @@
 // src/api.js — central API client
 const BASE = import.meta.env.VITE_API_BASE_URL || '';
-const CLIENT_ID = import.meta.env.VITE_CLIENT_ID || '1';
+const TOKEN_KEY = 'breathe-esg-token';
+
+let onSignedOut = () => {};
 
 async function request(path, opts = {}) {
-  const url = `${BASE}${path}`;
-  const res = await fetch(url, { credentials: 'include', ...opts });
+  const token = sessionStorage.getItem(TOKEN_KEY);
+  const headers = { ...opts.headers };
+  if (token) headers.Authorization = `Token ${token}`;
+  const res = await fetch(`${BASE}${path}`, { ...opts, headers });
   const data = await res.json().catch(() => ({}));
+  if (res.status === 401 && token) {
+    // The token expired or was ended elsewhere.
+    sessionStorage.removeItem(TOKEN_KEY);
+    onSignedOut();
+  }
   if (!res.ok) throw new Error(data.error || data.detail || `HTTP ${res.status}`);
   return data;
 }
 
+const json = (method, body) => ({
+  method,
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify(body),
+});
+
+async function startSession(promise) {
+  const { token, ...user } = await promise;
+  sessionStorage.setItem(TOKEN_KEY, token);
+  return user;
+}
+
 export const api = {
-  clientId: () => CLIENT_ID,
+  hasToken: () => Boolean(sessionStorage.getItem(TOKEN_KEY)),
+  setOnSignedOut: (callback) => { onSignedOut = callback; },
+
+  login: (username, password) => startSession(request('/api/login/', json('POST', { username, password }))),
+  demoLogin: () => startSession(request('/api/demo-login/', { method: 'POST' })),
+  me: () => request('/api/me/'),
+
+  async logout() {
+    await request('/api/logout/', { method: 'POST' }).catch(() => {});
+    sessionStorage.removeItem(TOKEN_KEY);
+    onSignedOut();
+  },
 
   upload(file, sourceType) {
     const fd = new FormData();
     fd.append('file', file);
     fd.append('source_type', sourceType);
-    fd.append('client_id', CLIENT_ID);
     return request('/api/upload/', { method: 'POST', body: fd });
   },
 
-  rows(params = {}) {
-    const q = new URLSearchParams({ client_id: CLIENT_ID, ...params });
-    return request(`/api/rows/?${q}`);
-  },
-
-  approve(id) {
-    return request(`/api/rows/${id}/approve/`, { method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' } });
-  },
-
-  reject(id, reason) {
-    return request(`/api/rows/${id}/reject/`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ reason }),
-    });
-  },
-
-  bulkApprove(rowIds) {
-    return request('/api/rows/bulk-approve/', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ row_ids: rowIds }),
-    });
-  },
-
-  summary() {
-    return request(`/api/summary/?client_id=${CLIENT_ID}`);
-  },
-
-  auditLog(params = {}) {
-    const q = new URLSearchParams({ client_id: CLIENT_ID, ...params });
-    return request(`/api/audit-log/?${q}`);
-  },
+  rows: (params = {}) => request(`/api/rows/?${new URLSearchParams(params)}`),
+  approve: (id) => request(`/api/rows/${id}/approve/`, { method: 'PATCH' }),
+  reject: (id, reason) => request(`/api/rows/${id}/reject/`, json('PATCH', { reason })),
+  bulkApprove: (rowIds) => request('/api/rows/bulk-approve/', json('POST', { row_ids: rowIds })),
+  summary: () => request('/api/summary/'),
+  auditLog: (params = {}) => request(`/api/audit-log/?${new URLSearchParams(params)}`),
 };

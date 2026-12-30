@@ -6,27 +6,23 @@ engineering judgment calls.
 
 ---
 
-## 1. No role-based authentication
+## 1. Two roles only, and no user management
 
-**What it would be:**
-Analyst role (can review and approve), Admin role (can configure clients and plant codes),
-Read-only role (auditor view, no actions).
+**What was built:**
+Login with expiring tokens, one client per user, and two kinds of access: may change data, or
+read-only. Visitors use the read-only demo account.
 
-**Why not built:**
-Adds 2+ days of implementation. The assignment brief defines a single analyst persona.
-The product question of who can approve what — and whether approval requires a second
-sign-off — is a business decision that belongs to the PM, not the prototype.
+**What was not built:**
+An admin role with a screen to add users, clients and plant codes, users who belong to several
+clients, single sign-on, and a second sign-off for approvals.
 
-The API currently accepts `client_id` as a plain integer query parameter rather than
-resolving it from an authenticated session. Authentication (JWT/OAuth) depends on the
-identity provider chosen for production (Auth0, Cognito, Keycloak, etc.). The correct
-fix is to integrate the real IdP and resolve `client_id` from the verified JWT claim —
-at which point all the `client_id` filter calls in `views.py` remain correct; only the
-resolution source changes.
+**Why not:**
+Who may approve what, and whether an approval needs a second person, is a business decision that
+belongs to the PM. Accounts can be created with `python manage.py shell` until then.
 
 **What I would build next:**
-Django Groups with three roles, DRF permission classes per endpoint, and a simple role
-management screen in the dashboard.
+Single sign-on with the client's identity provider. Only the login changes then: the permission
+class and the client filter already work with any logged-in user.
 
 ---
 

@@ -56,7 +56,7 @@ function ScopeBadge({ scope }) {
   return <span className={`badge scope-${scope}`}>Scope {scope}</span>;
 }
 
-export default function Review() {
+export default function Review({ canEdit }) {
   const [rows, setRows] = useState([]);
   const [count, setCount] = useState(0);
   const [loading, setLoading] = useState(false);
@@ -156,9 +156,11 @@ export default function Review() {
         <input className="filter-input" type="date" value={filters.date_from} onChange={e => setFilter('date_from', e.target.value)} title="From date" />
         <input className="filter-input" type="date" value={filters.date_to}   onChange={e => setFilter('date_to', e.target.value)}   title="To date" />
         <span className="filter-spacer" />
-        <button className="btn btn-green" onClick={handleBulkApprove} disabled={loading}>
-          ✅ Approve All Filtered
-        </button>
+        {canEdit && (
+          <button className="btn btn-green" onClick={handleBulkApprove} disabled={loading}>
+            ✅ Approve All Filtered
+          </button>
+        )}
       </div>
 
       {loading && <div style={{ textAlign:'center', padding:'40px', color:'var(--text-muted)' }}><span className="spinner" /></div>}
@@ -206,7 +208,7 @@ export default function Review() {
                   <td><StatusBadge status={r.status} isFlagged={r.is_flagged} /></td>
                   <td><span className="flag-chip">{humaniseFlag(r.flag_reason)}</span></td>
                   <td>
-                    {!['LOCKED','REJECTED'].includes(r.status) ? (
+                    {canEdit && !['LOCKED','REJECTED'].includes(r.status) ? (
                       <div className="row-actions">
                         <button className="btn btn-green btn-sm" onClick={() => handleApprove(r.id)}>✔</button>
                         <button className="btn btn-red btn-sm"   onClick={() => setRejectModal(r.id)}>✖</button>

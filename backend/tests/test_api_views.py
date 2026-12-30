@@ -14,15 +14,12 @@ Endpoints tested:
 """
 
 import io
-from datetime import date, timezone
-from decimal import Decimal
 
-import pytest
+from django.contrib.auth import get_user_model
 from django.test import TestCase
-from django.urls import reverse
 from rest_framework.test import APIClient
 
-from ingestor.models import ActivityRow, AuditLog, Client, PlantCode, RawUpload
+from ingestor.models import ActivityRow, AuditLog, Client, Membership, PlantCode
 
 
 # ===========================================================================
@@ -56,14 +53,17 @@ def _csv_file(content: str, name: str = "test.csv") -> io.BytesIO:
 
 
 class ApiTestBase(TestCase):
-    """Shared setUp: client tenant, plant code, API client."""
+    """Shared setUp: client tenant, plant code, API client logged in as an analyst of the tenant."""
 
     def setUp(self):
         self.tenant = Client.objects.create(name="Acme", slug="acme-api")
         PlantCode.objects.create(
             client=self.tenant, code="IN01", site_name="Mumbai Plant", country="IN"
         )
+        user = get_user_model().objects.create_user("analyst")
+        Membership.objects.create(user=user, client=self.tenant, can_edit=True)
         self.api = APIClient()
+        self.api.force_authenticate(user)
 
     def _upload(self, csv_content: str, source_type: str) -> dict:
         resp = self.api.post(
@@ -138,30 +138,6 @@ class TestUploadView(ApiTestBase):
         )
         self.assertEqual(resp.status_code, 400)
 
-    def test_unknown_client_id_returns_400(self):
-        """UploadView now returns 400 if client is not found."""
-        resp = self.api.post(
-            "/api/upload/",
-            data={
-                "file": _csv_file(SAP_CSV),
-                "source_type": "SAP",
-                "client_id": 999999,
-            },
-            format="multipart",
-        )
-        self.assertEqual(resp.status_code, 400)
-
-    def test_non_integer_client_id_400(self):
-        resp = self.api.post(
-            "/api/upload/",
-            data={
-                "file": _csv_file(SAP_CSV),
-                "source_type": "SAP",
-                "client_id": "not-an-int",
-            },
-            format="multipart",
-        )
-        self.assertEqual(resp.status_code, 400)
 
 
 # ===========================================================================
@@ -235,14 +211,9 @@ class TestRowListView(ApiTestBase):
         self.assertIn("count", resp.json())
         self.assertIn("next", resp.json())
 
-    def test_rows_without_client_id_returns_400(self):
-        """
-        GET /api/rows/ without client_id must return 400.
-        This test covers the multi-tenancy isolation fix.
-        """
-        resp = self.api.get("/api/rows/")
-        self.assertEqual(resp.status_code, 400)
-        self.assertIn("client_id", resp.json().get("error", ""))
+    def test_rows_do_not_need_a_client_id(self):
+        """The client comes from the logged-in user."""
+        self.assertEqual(self.api.get("/api/rows/").json(), self.api.get(f"/api/rows/?client_id={self.tenant.pk}").json())
 
 
 # ===========================================================================
@@ -523,10 +494,6 @@ class TestSummaryView(ApiTestBase):
         resp = self.api.get(f"/api/summary/?client_id={self.tenant.pk}")
         self.assertGreaterEqual(resp.json()["approved"], 1)
 
-    def test_summary_missing_client_id_400(self):
-        resp = self.api.get("/api/summary/")
-        self.assertEqual(resp.status_code, 400)
-
     def test_summary_total_kgco2e_is_float(self):
         resp = self.api.get(f"/api/summary/?client_id={self.tenant.pk}")
         self.assertIsInstance(resp.json()["total_kgco2e"], float)
@@ -596,10 +563,6 @@ class TestAuditLogView(ApiTestBase):
         self.assertIsNotNone(entry["before_value"])
         self.assertIsNotNone(entry["after_value"])
         self.assertEqual(entry["after_value"]["status"], "LOCKED")
-
-    def test_audit_log_missing_client_id_400(self):
-        resp = self.api.get("/api/audit-log/")
-        self.assertEqual(resp.status_code, 400)
 
     def test_audit_log_ordered_by_timestamp_desc(self):
         """Newest entries come first."""

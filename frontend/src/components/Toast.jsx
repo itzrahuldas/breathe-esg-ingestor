@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react';
 
 let _addToast = null;
 
+// eslint-disable-next-line react-refresh/only-export-components
 export function toast(msg, type = 'info') {
   _addToast?.({ msg, type, id: Date.now() });
 }
